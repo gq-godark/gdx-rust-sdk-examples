@@ -77,11 +77,9 @@ client.connect().await?;
 println!("account={}", client.account().expect("account after connect"));
 ```
 
-`connect()` logs in with the REST `access_token` from
-`POST /api/v1/auth/token` (`client_credentials` using the key id, secret, and
-passphrase). The `/ws/v1` login frame is that bearer, not
-`key_id:secret:passphrase`. A legacy `.api_key(...)` token is sent only when
-the key triple is absent.
+`connect()` signs the websocket login with the API key id, secret, and
+passphrase (HMAC-SHA256 of `{timestamp}GET/ws/v1`). A legacy `.api_key(...)`
+token is sent only when the key triple is absent.
 
 ### Channels
 

@@ -8,7 +8,9 @@ use std::sync::{
 use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+use hmac::Mac;
 use serde_json::Value;
+use sha2::Digest;
 use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
@@ -1495,16 +1497,12 @@ impl GodarkClient {
                                         .flatten()
                                         .filter(|c| *c != 0);
                                     if let Ok(mut waiters) = encrypted_ack_waiters.lock() {
-                                        for key in [wire_corr, plaintext_corr].into_iter().flatten()
-                                        {
-                                            if let Some(tx) = waiters.remove(&key) {
-                                                let _ = tx.send(enriched.clone());
-                                                break;
-                                            }
+                                        if let Some(tx) = take_encrypted_ack_waiter(
+                                            &mut waiters,
+                                            [wire_corr, plaintext_corr],
+                                        ) {
+                                            let _ = tx.send(enriched);
                                         }
-                                        // No single-waiter fallback: with concurrent in-flight
-                                        // commands, an unmatched/orphan ack must not steal a
-                                        // different caller's waiter.
                                     }
                                 } else if let Ok(push) =
                                     decode_decrypted_push(message_type, &plaintext)
@@ -1554,7 +1552,7 @@ impl GodarkClient {
                                 if val
                                     .get("message_type")
                                     .and_then(|v| v.as_str())
-                                    .is_some_and(|mt| mt.ends_with("ack"))
+                                    .is_some_and(command_waiter_message)
                                 {
                                     let mut err_msg = val.clone();
                                     if let Some(obj) = err_msg.as_object_mut() {
@@ -1563,15 +1561,15 @@ impl GodarkClient {
                                             Value::String(e.to_string()),
                                         );
                                     }
+                                    let wire_corr =
+                                        json_u128(&val, "correlation_id").filter(|c| *c != 0);
                                     if let Ok(mut waiters) = encrypted_ack_waiters.lock() {
-                                        if let Some(corr) =
-                                            json_u128(&val, "correlation_id").filter(|c| *c != 0)
-                                        {
-                                            if let Some(tx) = waiters.remove(&corr) {
-                                                let _ = tx.send(err_msg);
-                                            }
+                                        if let Some(tx) = take_encrypted_ack_waiter(
+                                            &mut waiters,
+                                            [wire_corr, None],
+                                        ) {
+                                            let _ = tx.send(err_msg);
                                         }
-                                        // No single-waiter fallback (see success-path comment).
                                     }
                                 }
                                 let _ = error_tx.try_send(e);
@@ -1789,12 +1787,26 @@ async fn establish_transport_connection(
     account_slot: &Arc<Mutex<Option<AccountId>>>,
     access_token: &Arc<Mutex<Option<String>>>,
 ) -> Result<mpsc::Receiver<TransportEvent>, GodarkError> {
-    let login_token = resolve_ws_login_token(config).await?;
+    let signed = config
+        .api_key_id
+        .as_ref()
+        .zip(config.api_secret.as_ref())
+        .zip(config.passphrase.as_ref())
+        .map(|((id, secret), passphrase)| (id.clone(), secret.clone(), passphrase.clone()));
+    let login_token = if signed.is_none() {
+        resolve_ws_login_token(config).await?
+    } else {
+        String::new()
+    };
     {
         let mut slot = access_token
             .lock()
             .map_err(|_| GodarkError::Session("access token mutex poisoned".into()))?;
-        *slot = Some(login_token.clone());
+        *slot = if login_token.is_empty() {
+            None
+        } else {
+            Some(login_token.clone())
+        };
     }
     let clear_token = || {
         if let Ok(mut slot) = access_token.lock() {
@@ -1808,7 +1820,23 @@ async fn establish_transport_connection(
         return Err(err);
     }
 
-    let auth_result = match transport.authenticate(&login_token).await {
+    let auth_result = match if let Some((id, secret, passphrase)) = signed {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| GodarkError::Authentication(e.to_string()))?
+            .as_millis() as i64;
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&sha2::Sha256::digest(secret.as_bytes()));
+        let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(&key)
+            .map_err(|e| GodarkError::Authentication(e.to_string()))?;
+        mac.update(format!("{ts}GET/ws/v1").as_bytes());
+        let sig = BASE64.encode(mac.finalize().into_bytes());
+        transport
+            .authenticate_signed(&id, &passphrase, ts, &sig)
+            .await
+    } else {
+        transport.authenticate(&login_token).await
+    } {
         Ok(result) => result,
         Err(err) => {
             transport.disconnect().await;
@@ -2152,6 +2180,25 @@ fn command_waiter_message(message_type: &str) -> bool {
     message_type == "get_order" || message_type.ends_with("ack")
 }
 
+/// Resolve a command waiter by wire or plaintext correlation.
+/// A 32-char hex id and a decimal id name the same u128. When neither key is
+/// registered and exactly one command is in flight, that waiter still completes.
+fn take_encrypted_ack_waiter(
+    waiters: &mut HashMap<u128, oneshot::Sender<Value>>,
+    keys: [Option<u128>; 2],
+) -> Option<oneshot::Sender<Value>> {
+    for key in keys.into_iter().flatten().filter(|c| *c != 0) {
+        if let Some(tx) = waiters.remove(&key) {
+            return Some(tx);
+        }
+    }
+    if waiters.len() == 1 {
+        let key = *waiters.keys().next()?;
+        return waiters.remove(&key);
+    }
+    None
+}
+
 fn corr_bytes_to_u128(raw: &[u8]) -> Option<u128> {
     if raw.len() == 16 {
         let mut arr = [0u8; 16];
@@ -2439,16 +2486,28 @@ fn json_u64(msg: &Value, key: &str) -> Option<u64> {
 
 fn json_u128(msg: &Value, key: &str) -> Option<u128> {
     msg.get(key).and_then(|v| {
-        v.as_u64().map(u128::from).or_else(|| {
-            v.as_str().and_then(|s| {
-                let s = s.trim();
-                s.parse::<u128>().ok().or_else(|| {
-                    let hex = s.strip_prefix("0x").unwrap_or(s);
-                    u128::from_str_radix(hex, 16).ok()
-                })
-            })
-        })
+        v.as_u64()
+            .map(u128::from)
+            .or_else(|| v.as_str().and_then(parse_u128_wire))
     })
+}
+
+/// Edge `correlation_id`: 32-char hex (or dashed UUID) first, otherwise decimal.
+/// Matches the JS waiter (`^[0-9a-f]{32}$` before `BigInt`).
+fn parse_u128_wire(raw: &str) -> Option<u128> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let lower = s.to_ascii_lowercase();
+    if let Some(hex) = lower.strip_prefix("0x") {
+        return u128::from_str_radix(hex, 16).ok();
+    }
+    let compact: String = lower.chars().filter(|c| *c != '-').collect();
+    if compact.len() == 32 && compact.chars().all(|c| c.is_ascii_hexdigit()) {
+        return u128::from_str_radix(&compact, 16).ok();
+    }
+    s.parse().ok()
 }
 
 fn response_correlation_id_bytes(msg: &Value) -> Vec<u8> {
@@ -3147,5 +3206,39 @@ mod tests {
             second.is_err(),
             "manual disconnect must not emit Attempting"
         );
+    }
+
+    #[test]
+    fn correlation_hex_or_decimal_and_single_inflight_fallback() {
+        let n: u128 = 0x1339_6737_5519_8158_3490_4458_1307_2284;
+        let hex = format!("{n:032x}");
+        assert_eq!(parse_u128_wire(&hex), Some(n));
+        assert_eq!(parse_u128_wire(&n.to_string()), Some(n));
+        let dashed = format!(
+            "{}-{}-{}-{}-{}",
+            &hex[0..8],
+            &hex[8..12],
+            &hex[12..16],
+            &hex[16..20],
+            &hex[20..]
+        );
+        assert_eq!(parse_u128_wire(&dashed), Some(n));
+        assert_eq!(parse_u128_wire("99"), Some(99));
+
+        let (tx, _rx) = oneshot::channel();
+        let mut waiters = HashMap::new();
+        waiters.insert(1u128, tx);
+        assert!(take_encrypted_ack_waiter(&mut waiters, [Some(99), None]).is_some());
+        assert!(waiters.is_empty());
+
+        let (a, _) = oneshot::channel();
+        let (b, _) = oneshot::channel();
+        let mut waiters = HashMap::new();
+        waiters.insert(1u128, a);
+        waiters.insert(2u128, b);
+        assert!(take_encrypted_ack_waiter(&mut waiters, [Some(99), None]).is_none());
+        assert_eq!(waiters.len(), 2);
+        assert!(take_encrypted_ack_waiter(&mut waiters, [Some(2), None]).is_some());
+        assert!(waiters.contains_key(&1));
     }
 }

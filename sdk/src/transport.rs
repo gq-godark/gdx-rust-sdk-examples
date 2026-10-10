@@ -453,12 +453,36 @@ impl EdgeTransport {
         }
     }
 
+    pub async fn authenticate_signed(
+        &self,
+        api_key: &str,
+        passphrase: &str,
+        timestamp_ms: i64,
+        signature: &str,
+    ) -> Result<Value, GodarkError> {
+        let payload = serde_json::json!({
+            "id": Uuid::new_v4().to_string(),
+            "op": "login",
+            "args": {
+                "api_key": api_key,
+                "passphrase": passphrase,
+                "timestamp": timestamp_ms,
+                "signature": signature
+            }
+        });
+        self.authenticate_payload(payload).await
+    }
+
     pub async fn authenticate(&self, token: &str) -> Result<Value, GodarkError> {
         let payload = serde_json::json!({
             "id": Uuid::new_v4().to_string(),
             "op": "login",
             "args": { "token": token }
         });
+        self.authenticate_payload(payload).await
+    }
+
+    async fn authenticate_payload(&self, payload: Value) -> Result<Value, GodarkError> {
         let (tx, rx) = oneshot::channel();
         let cmd = PendingCommand { tx };
         self.cmd_tx

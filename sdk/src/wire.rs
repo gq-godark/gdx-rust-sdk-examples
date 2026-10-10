@@ -68,6 +68,7 @@ pub fn encrypted_push_to_json(push: &edge::EncryptedEdgeResponse) -> Option<serd
         14 => "close_all_ack",
         15 => "reverse_ack",
         16 => "tpsl_ack",
+        17 => "get_order",
         _ => "unknown",
     };
     let corr = if h.correlation_id.is_empty() {
@@ -163,6 +164,7 @@ mod tests {
             (14, "close_all_ack"),
             (15, "reverse_ack"),
             (16, "tpsl_ack"),
+            (17, "get_order"),
         ] {
             let json = push_json_for_message_type(ty);
             assert_eq!(
