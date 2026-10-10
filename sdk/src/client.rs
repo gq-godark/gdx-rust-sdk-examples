@@ -18,13 +18,14 @@ use crate::enums::{CancelReason, OrderStatus, OrderType, OrderUpdateType, Side, 
 use crate::error::GodarkError;
 use crate::generated::edge::v1 as edge;
 use crate::hpke::parse_pinned_static_public_key;
+use crate::order_recovery;
 use crate::proto_bridge::{self, EdgeMessage};
 use crate::session::CryptoSession;
 use crate::transport::{EdgeTransport, TransportEvent};
 use crate::types::{
     AccountId, AccountMarginSummary, AccountMarginUpdate, BalanceUpdate, Confirmation,
-    FundingRateUpdate, LeverageSettings, OpenOrderRow, OpenOrdersSnapshot, OrderAck, OrderUpdate,
-    PositionsSnapshot, ReconnectEvent, SystemHealthUpdate,
+    FundingRateUpdate, LeverageSettings, OpenOrderRow, OpenOrdersSnapshot, OrderAck, OrderRow,
+    OrderUpdate, PositionsSnapshot, ReconnectEvent, SystemHealthUpdate,
 };
 use crate::wire;
 
@@ -79,12 +80,8 @@ pub struct GodarkClient {
     /// Serializes HPKE encrypt + WS send so ciphertext nonces hit the wire
     /// in order under concurrent place/cancel/modify.
     encrypted_send_lock: Arc<AsyncMutex<()>>,
-    /// JWT minted for WebSocket login. Used to register a client order id
-    /// after a successful WebSocket place.
+    /// JWT minted for WebSocket login.
     access_token: Arc<Mutex<Option<String>>>,
-    /// `(client_order_id → order_id)` written only after
-    /// `POST /orders/_register_coid` returns HTTP 200.
-    coid_index: Arc<Mutex<HashMap<String, String>>>,
 }
 
 impl GodarkClient {
@@ -140,7 +137,6 @@ impl GodarkClient {
             encrypted_ack_waiters: Arc::new(Mutex::new(HashMap::new())),
             encrypted_send_lock: Arc::new(AsyncMutex::new(())),
             access_token: Arc::new(Mutex::new(None)),
-            coid_index: Arc::new(Mutex::new(HashMap::new())),
             config,
         }
     }
@@ -277,9 +273,6 @@ impl GodarkClient {
         }
         if let Ok(mut token) = self.access_token.lock() {
             *token = None;
-        }
-        if let Ok(mut index) = self.coid_index.lock() {
-            index.clear();
         }
     }
 
@@ -468,24 +461,15 @@ impl GodarkClient {
                 if let Some((token, _)) = outcome {
                     self.cancel_place_outcome_waiter(token);
                 }
-                return Err(err);
+                let query_id = client_order_id.clone().unwrap_or_default();
+                return order_recovery::recover_unconfirmed_place(
+                    client_order_id.as_deref(),
+                    err,
+                    || self.get_order_by_client_id(&query_id),
+                )
+                .await;
             }
         };
-        if let Some(coid) = client_order_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            if let Err(err) = self
-                .register_placed_client_order(coid, &ack.order_id, &corr_id)
-                .await
-            {
-                if let Some((token, _)) = outcome {
-                    self.cancel_place_outcome_waiter(token);
-                }
-                return Err(err);
-            }
-        }
         let Some((token, receiver)) = outcome else {
             return Ok(ack);
         };
@@ -526,6 +510,79 @@ impl GodarkClient {
 
         self.send_encrypted_order("cancel", symbol_id, &plaintext, &corr_id)
             .await
+    }
+
+    /// Private Get Order by venue id. Decrypts `GetOrderReply`.
+    pub async fn get_order(&self, order_id: &str) -> Result<OrderRow, GodarkError> {
+        let oid: u64 = order_id
+            .parse()
+            .map_err(|_| GodarkError::Config(format!("Invalid order_id: {order_id}")))?;
+        if oid == 0 {
+            return Err(GodarkError::InvalidInput(
+                "get order requires a non-zero order_id".into(),
+            ));
+        }
+        self.query_order(oid, None).await
+    }
+
+    /// Private Get Order by bot client id (`order_id` unset).
+    pub async fn get_order_by_client_id(
+        &self,
+        client_order_id: &str,
+    ) -> Result<OrderRow, GodarkError> {
+        if client_order_id.trim().is_empty() {
+            return Err(GodarkError::InvalidInput("client_order_id is empty".into()));
+        }
+        self.query_order(0, Some(client_order_id)).await
+    }
+
+    /// Get Order by client id, then cancel the returned venue order id.
+    pub async fn cancel_order_by_client_id(
+        &self,
+        client_order_id: &str,
+        symbol: &str,
+    ) -> Result<OrderAck, GodarkError> {
+        let row = self.get_order_by_client_id(client_order_id).await?;
+        self.cancel_order(&row.order_id, symbol).await
+    }
+
+    async fn query_order(
+        &self,
+        order_id: u64,
+        client_order_id: Option<&str>,
+    ) -> Result<OrderRow, GodarkError> {
+        self.ensure_ready()?;
+        let corr_id = Uuid::new_v4().into_bytes().to_vec();
+        let uuid = self.current_account()?;
+        let plaintext = proto_bridge::build_get_order_proto(
+            uuid.as_bytes(),
+            order_id,
+            client_order_id,
+            &corr_id,
+        )?;
+        let response = self
+            .send_encrypted_command(
+                "get_order",
+                self.admission_symbol_id(),
+                &plaintext,
+                &corr_id,
+            )
+            .await?;
+        let message_type = response
+            .get("message_type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("get_order");
+        let body = self.decrypt_command_plaintext(&response, "get_order")?;
+        proto_bridge::parse_get_order_reply(&body, message_type)
+    }
+
+    fn admission_symbol_id(&self) -> u64 {
+        self.config
+            .symbol_map
+            .get("BTC-USDC-PERP")
+            .copied()
+            .or_else(|| self.config.symbol_map.values().copied().next())
+            .unwrap_or(1)
     }
 
     pub async fn modify_order(
@@ -889,67 +946,6 @@ impl GodarkClient {
             .send_encrypted_command(request_type, symbol_id, plaintext, correlation_id)
             .await?;
         self.parse_order_response(&response)
-    }
-
-    /// Post the place-header correlation so the edge stores
-    /// `(client_order_id → order_id)`. The local cache is updated only after
-    /// HTTP 200. A 400 (`unknown place correlation` and any other non-200)
-    /// is returned to the caller.
-    async fn register_placed_client_order(
-        &self,
-        client_order_id: &str,
-        order_id: &str,
-        correlation_id: &[u8],
-    ) -> Result<(), GodarkError> {
-        if order_id.is_empty() || order_id == "0" {
-            return Err(GodarkError::Order {
-                message: "client_order_id registration requires a decimal order_id".into(),
-                error_code: None,
-                user_message: None,
-            });
-        }
-        let correlation =
-            crate::rest_client::decimal_correlation_id(correlation_id).ok_or_else(|| {
-                GodarkError::Config(
-                    "client_order_id registration requires a non-zero place correlation_id".into(),
-                )
-            })?;
-        let bearer = self
-            .access_token
-            .lock()
-            .map_err(|_| GodarkError::Session("access token mutex poisoned".into()))?
-            .clone()
-            .filter(|token| !token.is_empty())
-            .ok_or_else(|| {
-                GodarkError::Authentication(
-                    "client_order_id registration requires the WebSocket access token".into(),
-                )
-            })?;
-        let rest = crate::rest_client::resolve_rest_base_url(Some(self.config.base_url.clone()));
-        let http = crate::rest_transport::RestTransport::new(rest);
-        http.register_client_order_mapping(&bearer, client_order_id, order_id, &correlation)
-            .await
-            .map_err(|err| {
-                GodarkError::Connection(format!(
-                    "placed {order_id}; client_order_id registration failed: {err}"
-                ))
-            })?;
-        let mut index = self
-            .coid_index
-            .lock()
-            .map_err(|_| GodarkError::Session("client order index mutex poisoned".into()))?;
-        if index
-            .get(client_order_id)
-            .is_some_and(|existing| existing != order_id)
-        {
-            tracing::warn!(
-                client_order_id,
-                order_id,
-                "client_order_id cache replaced after edge register"
-            );
-        }
-        index.insert(client_order_id.to_string(), order_id.to_string());
-        Ok(())
     }
 
     /// Encrypts `plaintext`, sends it over the wire with the appropriate op for
@@ -1477,7 +1473,7 @@ impl GodarkClient {
                                     .get("message_type")
                                     .and_then(|v| v.as_str())
                                     .unwrap_or("");
-                                if message_type.ends_with("ack") {
+                                if command_waiter_message(message_type) {
                                     let mut enriched = val.clone();
                                     if let Some(obj) = enriched.as_object_mut() {
                                         obj.insert(
@@ -1488,29 +1484,15 @@ impl GodarkClient {
                                     let wire_corr =
                                         json_u128(&val, "correlation_id").filter(|c| *c != 0);
                                     let plaintext_corr =
-                                        match proto_bridge::parse_node_response_with_expected(
+                                        proto_bridge::parse_node_response_with_expected(
                                             &plaintext,
                                             Some(message_type),
-                                        ) {
-                                            Ok(proto_bridge::NodeResponseKind::Ack {
-                                                correlation_id: raw,
-                                                ..
-                                            }) => {
-                                                if raw.len() == 16 {
-                                                    let mut arr = [0u8; 16];
-                                                    arr.copy_from_slice(&raw);
-                                                    // Proto body stores correlation as LE u128.
-                                                    Some(u128::from_le_bytes(arr))
-                                                } else if raw.len() == 8 {
-                                                    let mut arr = [0u8; 8];
-                                                    arr.copy_from_slice(&raw);
-                                                    Some(u128::from(u64::from_le_bytes(arr)))
-                                                } else {
-                                                    None
-                                                }
-                                            }
-                                            _ => None,
-                                        }
+                                        )
+                                        .ok()
+                                        .and_then(|kind| {
+                                            kind.body_correlation_id().map(corr_bytes_to_u128)
+                                        })
+                                        .flatten()
                                         .filter(|c| *c != 0);
                                     if let Ok(mut waiters) = encrypted_ack_waiters.lock() {
                                         for key in [wire_corr, plaintext_corr].into_iter().flatten()
@@ -2163,6 +2145,25 @@ fn decode_decrypted_push(message_type: &str, plaintext: &[u8]) -> Result<Decoded
         }
         EdgeMessage::LeverageSettings(settings) => Ok(DecodedPush::LeverageSettings(settings)),
         EdgeMessage::Unknown => Ok(DecodedPush::Ignored),
+    }
+}
+
+fn command_waiter_message(message_type: &str) -> bool {
+    message_type == "get_order" || message_type.ends_with("ack")
+}
+
+fn corr_bytes_to_u128(raw: &[u8]) -> Option<u128> {
+    if raw.len() == 16 {
+        let mut arr = [0u8; 16];
+        arr.copy_from_slice(raw);
+        // Proto body stores correlation as LE u128.
+        Some(u128::from_le_bytes(arr))
+    } else if raw.len() == 8 {
+        let mut arr = [0u8; 8];
+        arr.copy_from_slice(raw);
+        Some(u128::from(u64::from_le_bytes(arr)))
+    } else {
+        None
     }
 }
 

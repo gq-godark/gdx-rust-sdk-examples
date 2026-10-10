@@ -3,9 +3,8 @@
 //! 1. `POST /api/v1/auth/token` (RFC 6749 client credentials).
 //! 2. Encrypted orders: one-shot HPKE per request (`encapped_key` + `request_id`,
 //!    `OrderHeader.conn_id = 0`) matching gdx-edge / gdx-sequencer.
-//! 3. `GET /api/v1/orders/{order_id}` is a Zone-A pointer. Status is filled from
-//!    the decrypted open-orders snapshot, a local terminal-ack cache, or
-//!    plaintext `GET /api/v1/orders/history`.
+//! 3. Private Get Order is an encrypted `get_order` on `POST /api/v1/orders`.
+//!    The reply is a decrypted `GetOrderReply` / `OrderRow`.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,12 +19,13 @@ use crate::enums::{OrderStatus, OrderType, Side, TimeInForce};
 use crate::error::GodarkError;
 use crate::hpke::{self, parse_pinned_static_public_key};
 use crate::order_error_code::{make_order_error_from_code, make_order_error_from_json};
+use crate::order_recovery;
 use crate::proto_bridge;
 use crate::rest_transport::RestTransport;
 use crate::session::CryptoSession;
 use crate::types::{
-    AccountId, AccountMarginUpdate, LeverageSettings, MeProfile, OpenOrderRow, OpenOrdersSnapshot,
-    OrderAck, PositionsSnapshot,
+    AccountId, AccountMarginUpdate, LeverageSettings, MeProfile, OpenOrdersSnapshot, OrderAck,
+    OrderRow, PositionsSnapshot,
 };
 
 const DEFAULT_SYMBOLS_JSON: &str = include_str!("../shared/symbols.json");
@@ -359,8 +359,6 @@ impl GodarkRestClientBuilder {
             bearer: None,
             account,
             token_scope: None,
-            local_coid_index: HashMap::new(),
-            order_status_cache: HashMap::new(),
         })
     }
 }
@@ -387,10 +385,6 @@ pub struct GodarkRestClient {
     bearer: Option<String>,
     account: Option<AccountId>,
     token_scope: Option<String>,
-    /// Populated after decrypting successful place ACKs; drives cancel-by-coid without sentinel bodies.
-    local_coid_index: HashMap<String, String>,
-    /// Terminal statuses learned from cancel acks and decrypted reads.
-    order_status_cache: HashMap<String, String>,
 }
 
 impl GodarkRestClient {
@@ -492,19 +486,12 @@ impl GodarkRestClient {
         }
         self.bearer = None;
         self.token_scope = None;
-        self.local_coid_index.clear();
-        self.order_status_cache.clear();
         Ok(())
     }
 
     /// Place an encrypted order.
     ///
-    /// `client_order_id`, when set, is forwarded as cleartext on the REST body.
-    /// It is not registered with the edge: place correlation is armed only for
-    /// WebSocket Place, so `POST /api/v1/orders/_register_coid` after a REST
-    /// place returns 400 `unknown place correlation`. Register from
-    /// [`GodarkClient`](crate::GodarkClient) with
-    /// [`PlaceOrderOptions::client_order_id`](crate::types::PlaceOrderOptions::client_order_id).
+    /// `client_order_id`, when set, is sealed inside `PlaceOrderInput`.
     #[allow(clippy::too_many_arguments)]
     pub async fn place_order(
         &mut self,
@@ -554,8 +541,12 @@ impl GodarkRestClient {
         min_fill_size: Option<&str>,
         expiry_time: Option<u64>,
         client_order_id: Option<String>,
-        options: crate::types::PlaceOrderOptions,
+        mut options: crate::types::PlaceOrderOptions,
     ) -> Result<OrderAck, GodarkError> {
+        if client_order_id.is_some() {
+            options.client_order_id = client_order_id;
+        }
+        let placed_client_order_id = options.client_order_id.clone();
         let symbol_id = self.resolve_symbol(symbol)?;
         let uuid = self.current_account()?;
         let corr_id = Uuid::new_v4().into_bytes().to_vec();
@@ -577,17 +568,21 @@ impl GodarkRestClient {
             self.resolve_decimals(symbol_id),
         )?;
 
-        let ack = self
-            .send_encrypted_order(
-                EncryptedCall::new("place", symbol_id, &plaintext, &corr_id)
-                    .client_order_id(client_order_id),
-            )
-            .await?;
-        // Leave `local_coid_index` empty. A process-local insert is not an
-        // edge mapping, and REST place cannot register one (no armed
-        // correlation). Callers resolve via `GET /api/v1/orders?client_order_id=`
-        // after a WebSocket place has registered the id.
-        Ok(ack)
+        match self
+            .send_encrypted_order(EncryptedCall::new("place", symbol_id, &plaintext, &corr_id))
+            .await
+        {
+            Ok(ack) => Ok(ack),
+            Err(err) => {
+                let query_id = placed_client_order_id.clone().unwrap_or_default();
+                order_recovery::recover_unconfirmed_place(
+                    placed_client_order_id.as_deref(),
+                    err,
+                    || self.get_order_by_client_id(&query_id),
+                )
+                .await
+            }
+        }
     }
 
     pub async fn cancel_order(
@@ -609,35 +604,17 @@ impl GodarkRestClient {
                     .route(EncryptedRoute::DeletePathId(order_id.to_string())),
             )
             .await?;
-        if ack.success {
-            self.remember_order_status(order_id, "CANCELLED");
-        }
         Ok(ack)
     }
 
-    /// Resolves `(client_order_id → order_id)` via local decrypt cache or
-    /// `GET /api/v1/orders?client_order_id=...`, then cancels via path id.
+    /// Get Order by client id, then cancel the returned venue order id.
     pub async fn cancel_order_by_client_id(
         &mut self,
         client_order_id: &str,
         symbol: &str,
     ) -> Result<OrderAck, GodarkError> {
-        if let Some(real_id) = self.local_coid_index.get(client_order_id).cloned() {
-            return self.cancel_order(&real_id, symbol).await;
-        }
-        let bearer = self.current_bearer()?.to_string();
-        let row = self
-            .http
-            .get_order_by_client_order_id(&bearer, client_order_id)
-            .await?;
-        let oid = resolve_order_id_from_lookup(&row).ok_or_else(|| GodarkError::Order {
-            message: "unknown client_order_id".into(),
-            error_code: None,
-            user_message: None,
-        })?;
-        self.local_coid_index
-            .insert(client_order_id.to_string(), oid.clone());
-        self.cancel_order(&oid, symbol).await
+        let row = self.get_order_by_client_id(client_order_id).await?;
+        self.cancel_order(&row.order_id, symbol).await
     }
 
     pub async fn modify_order(
@@ -671,39 +648,57 @@ impl GodarkRestClient {
         .await
     }
 
-    /// Read one order.
-    ///
-    /// Hosted edge returns `{encrypted: true, order_id}` (or HTTP 403 once the
-    /// ticket is terminal). Status is filled from the decrypted open-orders
-    /// book, then a local terminal-ack cache, then order history.
-    pub async fn get_order(&mut self, order_id: &str) -> Result<Value, GodarkError> {
-        let bearer = self.current_bearer()?.to_string();
-        let raw = match self.http.get_order(&bearer, order_id).await {
-            Ok(row) => row,
-            Err(err) if order_lookup_miss(&err) => {
-                json!({ "encrypted": true, "order_id": order_id })
-            }
-            Err(err) => return Err(err),
-        };
-        self.with_decrypted_status(raw, order_id).await
+    /// Private Get Order by venue id. Decrypts `GetOrderReply`.
+    pub async fn get_order(&mut self, order_id: &str) -> Result<OrderRow, GodarkError> {
+        let oid: u64 = order_id
+            .parse()
+            .map_err(|_| GodarkError::Config(format!("Invalid order_id: {order_id}")))?;
+        if oid == 0 {
+            return Err(GodarkError::InvalidInput(
+                "get order requires a non-zero order_id".into(),
+            ));
+        }
+        self.query_order(oid, None).await
     }
 
-    pub async fn get_order_by_client_id(&mut self, coid: &str) -> Result<Value, GodarkError> {
-        if let Some(local) = self.local_coid_index.get(coid).cloned() {
-            let mut row = self.get_order(&local).await?;
-            if let Some(obj) = row.as_object_mut() {
-                obj.entry("client_order_id".to_string())
-                    .or_insert_with(|| Value::String(coid.to_string()));
-            }
-            return Ok(row);
+    /// Private Get Order by bot client id (`order_id` unset).
+    pub async fn get_order_by_client_id(&mut self, coid: &str) -> Result<OrderRow, GodarkError> {
+        if coid.trim().is_empty() {
+            return Err(GodarkError::InvalidInput("client_order_id is empty".into()));
         }
-        let bearer = self.current_bearer()?.to_string();
-        let raw = self
-            .http
-            .get_order_by_client_order_id(&bearer, coid)
+        self.query_order(0, Some(coid)).await
+    }
+
+    async fn query_order(
+        &mut self,
+        order_id: u64,
+        client_order_id: Option<&str>,
+    ) -> Result<OrderRow, GodarkError> {
+        let uuid = self.current_account()?;
+        let corr_id = Uuid::new_v4().into_bytes().to_vec();
+        let plaintext = proto_bridge::build_get_order_proto(
+            uuid.as_bytes(),
+            order_id,
+            client_order_id,
+            &corr_id,
+        )?;
+        let (sealed, raw) = self
+            .send_encrypted(EncryptedCall::new(
+                "get_order",
+                self.admission_symbol_id(),
+                &plaintext,
+                &corr_id,
+            ))
             .await?;
-        let oid = raw.get("order_id").map(json_id_string).unwrap_or_default();
-        self.with_decrypted_status(raw, &oid).await
+        proto_bridge::interpret_get_order(self.decrypt_rest_node_response(&sealed, &raw)?)
+    }
+
+    fn admission_symbol_id(&self) -> u64 {
+        self.symbol_map
+            .get("BTC-USDC-PERP")
+            .copied()
+            .or_else(|| self.symbol_map.values().copied().next())
+            .unwrap_or(1)
     }
 
     /// Fetch cached per-symbol leverage settings via `GET /api/v1/leverage`.
@@ -905,12 +900,7 @@ impl GodarkRestClient {
         let plaintext = build(uuid.as_bytes(), &corr_id);
         // Sequencer ingress admission keys off header `symbol_id` gates. Symbol 0
         // has no gate and is shed as SEQUENCER_BUSY. Match the web client: pin BTC.
-        let header_symbol_id = self
-            .symbol_map
-            .get("BTC-USDC-PERP")
-            .copied()
-            .or_else(|| self.symbol_map.values().copied().next())
-            .unwrap_or(1);
+        let header_symbol_id = self.admission_symbol_id();
         let (sealed, raw) = self
             .send_encrypted(
                 EncryptedCall::new(request_type, header_symbol_id, &plaintext, &corr_id)
@@ -932,20 +922,20 @@ impl GodarkRestClient {
             .map_err(|e| GodarkError::Connection(format!("parse /auth/me: {e}")))
     }
 
-    /// Poll [`Self::get_order`] until status is one of `FILLED`, `CANCELLED`, `REJECTED`.
+    /// Poll [`Self::get_order`] until status is filled, cancelled, or rejected.
     pub async fn await_terminal_status(
         &mut self,
         order_id: &str,
         timeout: Duration,
-    ) -> Result<Value, GodarkError> {
+    ) -> Result<OrderRow, GodarkError> {
         let deadline = Instant::now() + timeout;
-        let terminal = ["FILLED", "CANCELLED", "REJECTED"];
         loop {
             let row = self.get_order(order_id).await?;
-            if let Some(s) = row.get("status").and_then(|v| v.as_str()) {
-                if terminal.contains(&s) {
-                    return Ok(row);
-                }
+            if matches!(
+                row.order_status,
+                OrderStatus::Filled | OrderStatus::Cancelled | OrderStatus::Rejected
+            ) {
+                return Ok(row);
             }
             if Instant::now() >= deadline {
                 return Err(GodarkError::Timeout(format!(
@@ -954,106 +944,6 @@ impl GodarkRestClient {
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
-    }
-
-    fn remember_order_status(&mut self, order_id: &str, status: &str) {
-        let normalized = normalize_order_status(status);
-        if !order_id.is_empty() && !normalized.is_empty() {
-            self.order_status_cache
-                .insert(order_id.to_string(), normalized);
-        }
-    }
-
-    /// Fill `status` for a Zone-A `{encrypted, hint, order_id}` pointer.
-    async fn with_decrypted_status(
-        &mut self,
-        mut raw: Value,
-        order_id: &str,
-    ) -> Result<Value, GodarkError> {
-        let oid = raw
-            .get("order_id")
-            .map(json_id_string)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| order_id.to_string());
-        let existing = raw
-            .get("status")
-            .and_then(Value::as_str)
-            .or_else(|| raw.get("order_status").and_then(Value::as_str))
-            .map(normalize_order_status)
-            .unwrap_or_default();
-        if !existing.is_empty() {
-            if !oid.is_empty() {
-                self.remember_order_status(&oid, &existing);
-            }
-            if raw.get("status").and_then(Value::as_str) != Some(existing.as_str()) {
-                if let Some(obj) = raw.as_object_mut() {
-                    obj.insert("status".to_string(), Value::String(existing));
-                }
-            }
-            return Ok(raw);
-        }
-        if !is_encrypted_order_pointer(&raw) {
-            return Ok(raw);
-        }
-
-        if !oid.is_empty() {
-            match self.get_open_orders().await {
-                Ok(snap) => {
-                    if let Some(row) = snap.rows.iter().find(|row| row.order_id == oid) {
-                        let view = order_view_from_open_row(raw, row);
-                        if let Some(status) = view.get("status").and_then(Value::as_str) {
-                            self.remember_order_status(&oid, status);
-                        }
-                        return Ok(view);
-                    }
-                }
-                Err(err) => {
-                    tracing::debug!(order_id = %oid, error = %err, "open-orders decrypt failed while reading order");
-                }
-            }
-        }
-
-        if let Some(cached) = self.order_status_cache.get(&oid).cloned() {
-            if is_terminal_order_status(&cached) {
-                if let Some(obj) = raw.as_object_mut() {
-                    obj.insert("order_id".to_string(), Value::String(oid));
-                    obj.insert("status".to_string(), Value::String(cached));
-                }
-                return Ok(raw);
-            }
-        }
-
-        if !oid.is_empty() {
-            if let Some(historic) = self.history_status(&oid).await {
-                self.remember_order_status(&oid, &historic);
-                if let Some(obj) = raw.as_object_mut() {
-                    obj.insert("order_id".to_string(), Value::String(oid.clone()));
-                    obj.insert("status".to_string(), Value::String(historic));
-                }
-            }
-        }
-        Ok(raw)
-    }
-
-    async fn history_status(&self, order_id: &str) -> Option<String> {
-        let bearer = self.current_bearer().ok()?.to_string();
-        let page = self.http.get_order_history(&bearer, 50).await.ok()?;
-        let rows = page.get("rows")?.as_array()?;
-        for row in rows {
-            if json_id_string(&row["order_id"]) != order_id {
-                continue;
-            }
-            let status = row
-                .get("terminal_status")
-                .and_then(Value::as_str)
-                .or_else(|| row.get("status").and_then(Value::as_str))
-                .map(normalize_order_status)
-                .unwrap_or_default();
-            if !status.is_empty() {
-                return Some(status);
-            }
-        }
-        None
     }
 
     async fn send_encrypted_order(
@@ -1082,7 +972,6 @@ impl GodarkRestClient {
             plaintext,
             correlation_id,
             route,
-            client_order_id,
             header_leverage,
         } = call;
         let bearer = self.current_bearer()?.to_string();
@@ -1128,15 +1017,12 @@ impl GodarkRestClient {
         if let Some(lev) = header_leverage {
             header["leverage"] = json!(lev);
         }
-        let mut body = json!({
+        let body = json!({
             "header": header,
             "encrypted_body": BASE64.encode(&ciphertext),
             "encapped_key": BASE64.encode(&encapped),
             "request_id": request_id,
         });
-        if let Some(coid) = client_order_id {
-            body["client_order_id"] = Value::String(coid);
-        }
 
         let raw = match route {
             EncryptedRoute::PostOrders => self.http.post_orders_encrypted(&bearer, body).await?,
@@ -1246,7 +1132,6 @@ struct EncryptedCall<'a> {
     plaintext: &'a [u8],
     correlation_id: &'a [u8],
     route: EncryptedRoute,
-    client_order_id: Option<String>,
     header_leverage: Option<u32>,
 }
 
@@ -1263,18 +1148,12 @@ impl<'a> EncryptedCall<'a> {
             plaintext,
             correlation_id,
             route: EncryptedRoute::PostOrders,
-            client_order_id: None,
             header_leverage: None,
         }
     }
 
     fn route(mut self, route: EncryptedRoute) -> Self {
         self.route = route;
-        self
-    }
-
-    fn client_order_id(mut self, client_order_id: Option<String>) -> Self {
-        self.client_order_id = client_order_id;
         self
     }
 
@@ -1298,16 +1177,6 @@ fn snapshot_rpc_error(kind: proto_bridge::NodeResponseKind, expected: &str) -> G
             user_message: None,
         },
     }
-}
-
-fn resolve_order_id_from_lookup(v: &Value) -> Option<String> {
-    v.get("order_id")
-        .and_then(|x| {
-            x.as_str()
-                .map(String::from)
-                .or_else(|| x.as_u64().map(|n| n.to_string()))
-        })
-        .filter(|s| !s.is_empty())
 }
 
 fn parse_order_ack(v: &Value) -> Result<OrderAck, GodarkError> {
@@ -1345,133 +1214,6 @@ fn parse_order_ack(v: &Value) -> Result<OrderAck, GodarkError> {
     })
 }
 
-/// Decimal form of the place-header correlation id (big-endian UUID bytes).
-/// Edge `_register_coid` requires this non-zero decimal string.
-pub(crate) fn decimal_correlation_id(raw: &[u8]) -> Option<String> {
-    if raw.len() != 16 {
-        return None;
-    }
-    let mut arr = [0u8; 16];
-    arr.copy_from_slice(raw);
-    let value = u128::from_be_bytes(arr);
-    if value == 0 {
-        return None;
-    }
-    Some(value.to_string())
-}
-
-fn order_lookup_miss(err: &GodarkError) -> bool {
-    let GodarkError::Connection(msg) = err else {
-        return false;
-    };
-    msg.contains("HTTP 403") || msg.contains("HTTP 404")
-}
-
-fn is_encrypted_order_pointer(raw: &Value) -> bool {
-    raw.get("encrypted")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-        || raw
-            .get("encrypted_body")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.is_empty())
-        || raw
-            .get("ciphertext")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.is_empty())
-}
-
-fn is_terminal_order_status(status: &str) -> bool {
-    matches!(status, "FILLED" | "CANCELLED" | "REJECTED")
-}
-
-fn normalize_order_status(raw: &str) -> String {
-    let folded = raw.trim().to_ascii_uppercase().replace(' ', "_");
-    match folded.as_str() {
-        "" => String::new(),
-        "CANCELED" => "CANCELLED".to_string(),
-        "PARTIALLYFILLED" => "PARTIALLY_FILLED".to_string(),
-        other => other.to_string(),
-    }
-}
-
-fn order_status_label(status: OrderStatus) -> &'static str {
-    match status {
-        OrderStatus::New => "NEW",
-        OrderStatus::PartiallyFilled => "PARTIALLY_FILLED",
-        OrderStatus::Filled => "FILLED",
-        OrderStatus::Cancelled => "CANCELLED",
-        OrderStatus::Rejected => "REJECTED",
-    }
-}
-
-fn side_label(side: Side) -> &'static str {
-    match side {
-        Side::Buy => "BUY",
-        Side::Sell => "SELL",
-    }
-}
-
-fn order_type_label(order_type: OrderType) -> &'static str {
-    match order_type {
-        OrderType::Market => "MARKET",
-        OrderType::Limit => "LIMIT",
-        OrderType::Peg => "PEG",
-        OrderType::StopMarket => "STOP_MARKET",
-        OrderType::StopLimit => "STOP_LIMIT",
-    }
-}
-
-fn json_id_string(value: &Value) -> String {
-    match value {
-        Value::String(s) => s.clone(),
-        Value::Number(n) => n.to_string(),
-        _ => String::new(),
-    }
-}
-
-fn order_view_from_open_row(mut raw: Value, row: &OpenOrderRow) -> Value {
-    let status = order_status_label(row.order_status).to_string();
-    let obj = raw.as_object_mut();
-    let Some(obj) = obj else {
-        return json!({
-            "order_id": row.order_id,
-            "symbol_id": row.symbol_id,
-            "status": status,
-            "price": row.price,
-            "quantity": row.quantity,
-            "remaining_qty": row.remaining_qty,
-            "filled_qty": row.filled_qty,
-            "leverage": row.leverage,
-            "side": side_label(row.side),
-            "order_type": order_type_label(row.order_type),
-        });
-    };
-    obj.insert("order_id".to_string(), Value::String(row.order_id.clone()));
-    obj.insert("symbol_id".to_string(), json!(row.symbol_id));
-    obj.insert("status".to_string(), Value::String(status));
-    obj.insert("price".to_string(), Value::String(row.price.clone()));
-    obj.insert("quantity".to_string(), Value::String(row.quantity.clone()));
-    obj.insert(
-        "remaining_qty".to_string(),
-        Value::String(row.remaining_qty.clone()),
-    );
-    obj.insert(
-        "filled_qty".to_string(),
-        Value::String(row.filled_qty.clone()),
-    );
-    obj.insert("leverage".to_string(), json!(row.leverage));
-    obj.insert(
-        "side".to_string(),
-        Value::String(side_label(row.side).to_string()),
-    );
-    obj.insert(
-        "order_type".to_string(),
-        Value::String(order_type_label(row.order_type).to_string()),
-    );
-    raw
-}
-
 fn timestamp_ns() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1504,49 +1246,6 @@ mod tests {
                 std::env::remove_var(&k);
             }
         }
-    }
-
-    #[test]
-    fn decimal_correlation_id_is_header_u128() {
-        assert_eq!(
-            decimal_correlation_id(&99u128.to_be_bytes()).as_deref(),
-            Some("99")
-        );
-        assert!(decimal_correlation_id(&[0u8; 16]).is_none());
-        assert!(decimal_correlation_id(&[1u8; 15]).is_none());
-    }
-
-    #[test]
-    fn order_view_from_open_row_sets_wire_status() {
-        let row = OpenOrderRow {
-            order_id: "99".into(),
-            symbol_id: 1,
-            side: Side::Buy,
-            order_type: OrderType::Limit,
-            price: "60000".into(),
-            quantity: "0.01".into(),
-            filled_qty: "0".into(),
-            remaining_qty: "0.01".into(),
-            order_status: OrderStatus::New,
-            time_in_force: TimeInForce::Gtc,
-            leverage: 2,
-            timestamp: 1,
-            correlation_id: 0,
-            expiry_time: None,
-            reduce_only: false,
-            post_only: false,
-            take_profit: None,
-            stop_loss: None,
-        };
-        let view = order_view_from_open_row(
-            json!({"encrypted": true, "order_id": "99", "hint": "decrypt locally"}),
-            &row,
-        );
-        assert_eq!(view["status"].as_str(), Some("NEW"));
-        assert_eq!(view["price"].as_str(), Some("60000"));
-        assert_eq!(view["side"].as_str(), Some("BUY"));
-        assert_eq!(normalize_order_status("Filled"), "FILLED");
-        assert_eq!(normalize_order_status("canceled"), "CANCELLED");
     }
 
     #[test]

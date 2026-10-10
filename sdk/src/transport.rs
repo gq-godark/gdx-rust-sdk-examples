@@ -62,10 +62,6 @@ fn normalize_inbound_value(val: &Value) -> Value {
                     "account_id": d.get("account_id"),
                     "session_id": d.get("session_id"),
                     "token_expires_at": d.get("token_expires_at"),
-                    "cancel_on_disconnect": d
-                        .get("cancel_on_disconnect")
-                        .cloned()
-                        .unwrap_or(Value::Bool(false)),
                     "conn_id": d.get("conn_id").cloned().unwrap_or(Value::Null),
                 })
             } else {
@@ -805,6 +801,23 @@ mod tests {
     // ergonomics (and original assertions) without growing more lines.
     fn make_sub_slot(sub: Option<PendingSubscription>) -> Arc<Mutex<Option<PendingSubscription>>> {
         Arc::new(Mutex::new(sub))
+    }
+
+    #[test]
+    fn login_reply_omits_cancel_on_disconnect() {
+        let normalized = normalize_inbound_value(&json!({
+            "id": "c-1",
+            "op": "login",
+            "code": 0,
+            "data": {
+                "account": "11111111111111111111111111111111",
+                "conn_id": 7,
+                "cancel_on_disconnect": true
+            }
+        }));
+        assert_eq!(normalized["type"], "auth_result");
+        assert!(normalized.get("cancel_on_disconnect").is_none());
+        assert_eq!(normalized["conn_id"], 7);
     }
 
     #[test]

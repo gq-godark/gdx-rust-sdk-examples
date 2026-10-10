@@ -143,63 +143,6 @@ impl RestTransport {
         signed_patch_json(&self.client, url, bearer, body).await
     }
 
-    /// Phase A1 docs alias: `DELETE /api/v1/orders?client_order_id=...` (encrypted body).
-    pub async fn delete_orders_by_client_order_id(
-        &self,
-        bearer: &str,
-        client_order_id: &str,
-        body: Value,
-    ) -> Result<Value> {
-        let url = format!(
-            "{}/api/v1/orders?client_order_id={}",
-            self.base,
-            urlencode(client_order_id)
-        );
-        signed_delete_json(&self.client, url, bearer, body).await
-    }
-
-    /// Docs alias: `GET /api/v1/orders?client_order_id=...` (plaintext lookup).
-    pub async fn get_order_by_client_order_id(
-        &self,
-        bearer: &str,
-        client_order_id: &str,
-    ) -> Result<Value> {
-        let mut h = HeaderMap::new();
-        h.insert(
-            AUTHORIZATION,
-            HeaderValue::from_str(&format!("Bearer {bearer}"))
-                .map_err(|e| GodarkError::Connection(e.to_string()))?,
-        );
-        let r = self
-            .client
-            .get(format!("{}/api/v1/orders", self.base))
-            .query(&[("client_order_id", client_order_id)])
-            .headers(h)
-            .send()
-            .await
-            .map_err(|e| GodarkError::Connection(format!("GET order by coid: {e}")))?;
-        let v = parse_ok_json(r).await?;
-        data_clone_from_env(&v)
-    }
-
-    pub async fn get_order(&self, bearer: &str, order_id: &str) -> Result<Value> {
-        let mut h = HeaderMap::new();
-        h.insert(
-            AUTHORIZATION,
-            HeaderValue::from_str(&format!("Bearer {bearer}"))
-                .map_err(|e| GodarkError::Connection(e.to_string()))?,
-        );
-        let r = self
-            .client
-            .get(format!("{}/api/v1/orders/{}", self.base, order_id))
-            .headers(h)
-            .send()
-            .await
-            .map_err(|e| GodarkError::Connection(format!("GET order: {e}")))?;
-        let v = parse_ok_json(r).await?;
-        data_clone_from_env(&v)
-    }
-
     /// `GET /api/v1/orders/history` — terminal rows (plaintext after edge decrypt).
     ///
     /// The route returns either a raw `{rows, next_cursor}` object or a docs envelope.
@@ -223,32 +166,6 @@ impl RestTransport {
             return Ok(v);
         }
         data_clone_from_env(&v)
-    }
-
-    /// Phase B (Zone A): edge stays stateless and never decrypts. After the SDK
-    /// decrypts the encrypted place ACK locally, it posts the
-    /// `(client_order_id, order_id)` mapping here so subsequent coid-based
-    /// resolution (`?client_order_id=` lookups, `cancel_order_by_client_id`)
-    /// works on the edge index.
-    pub async fn register_client_order_mapping(
-        &self,
-        bearer: &str,
-        client_order_id: &str,
-        order_id: &str,
-        correlation_id: &str,
-    ) -> Result<Value> {
-        let body = json!({
-            "client_order_id": client_order_id,
-            "order_id": order_id,
-            "correlation_id": correlation_id,
-        });
-        post_json_envelope(
-            &self.client,
-            self.url("/api/v1/orders/_register_coid"),
-            Some(bearer),
-            body,
-        )
-        .await
     }
 
     pub async fn revoke_token(&self, bearer: &str) -> Result<Value> {
@@ -323,20 +240,6 @@ fn data_clone_from_env(v: &Value) -> Result<Value> {
         ))
     })?;
     Ok(data.clone())
-}
-
-/// Minimal percent-encoder for query values (avoids dragging the `url` crate as a runtime dep).
-fn urlencode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        let c = b as char;
-        if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~') {
-            out.push(c);
-        } else {
-            out.push_str(&format!("%{:02X}", b));
-        }
-    }
-    out
 }
 
 async fn parse_ok_json(r: reqwest::Response) -> Result<Value> {

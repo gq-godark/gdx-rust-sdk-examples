@@ -32,6 +32,20 @@ pub enum GodarkError {
     #[error("invalid input: {0}")]
     InvalidInput(String),
 
+    /// Unknown order and another account's order. The two cases are not distinct.
+    #[error("order not found")]
+    NotFound,
+
+    /// Get Order confirmed the client id has no order. The caller may place again
+    /// with the same `client_order_id`.
+    #[error("{0}")]
+    PlaceAbsent(String),
+
+    /// The place ack was lost and Get Order could not confirm whether it landed.
+    /// Do not submit the place again.
+    #[error("unknown place outcome: {0}")]
+    UnknownOutcome(String),
+
     #[error(transparent)]
     WebSocket(#[from] tokio_tungstenite::tungstenite::Error),
 

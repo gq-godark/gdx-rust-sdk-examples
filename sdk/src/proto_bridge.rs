@@ -16,8 +16,8 @@ use crate::generated::sequencer::v1 as sequencer;
 use crate::types::{
     AccountId, AccountMarginSummary, AccountMarginUpdate, BalanceUpdate, CountAck,
     FundingRateUpdate, LeverageSetting, LeverageSettings, OpenOrderRow, OpenOrdersSnapshot,
-    OrderUpdate, PlaceOrderOptions, PositionRow, PositionsSnapshot, PositionsSnapshotSource,
-    SystemHealthUpdate, TpslAck,
+    OrderRow, OrderUpdate, PlaceOrderOptions, PositionRow, PositionsSnapshot,
+    PositionsSnapshotSource, SystemHealthUpdate, TpslAck,
 };
 
 /// Encode a correlation id (16 raw UUID bytes, big-endian layout) as the
@@ -117,6 +117,12 @@ pub fn build_place_order_proto(
         peg_offset_bps: options.peg_offset_bps,
         trigger_price: normalize_opt_price(options.trigger_price.as_deref(), decimals)?,
         slippage_bps: options.slippage_bps,
+        client_order_id: options
+            .client_order_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
     };
     // HPKE body is the bare inner proto (PlaceOrderInput), not EdgeSequencerRequest.
     Ok(place.encode_to_vec())
@@ -275,6 +281,40 @@ pub fn build_get_positions_proto(account: &[u8], correlation_id_bytes: &[u8]) ->
         correlation_id,
     }
     .encode_to_vec()
+}
+
+/// Exactly one selector: non-zero `order_id`, or `client_order_id` with `order_id` zero.
+pub fn build_get_order_proto(
+    account: &[u8],
+    order_id: u64,
+    client_order_id: Option<&str>,
+    correlation_id_bytes: &[u8],
+) -> Result<Vec<u8>, GodarkError> {
+    let client_order_id = client_order_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    match (order_id, client_order_id.as_deref()) {
+        (0, None) => {
+            return Err(GodarkError::InvalidInput(
+                "get order requires a non-zero order_id or a client_order_id".into(),
+            ));
+        }
+        (id, Some(_)) if id != 0 => {
+            return Err(GodarkError::InvalidInput(
+                "get order accepts exactly one of order_id or client_order_id".into(),
+            ));
+        }
+        _ => {}
+    }
+    let (account, correlation_id) = user_corr_body(account, correlation_id_bytes);
+    Ok(sequencer::GetOrderRequest {
+        account,
+        order_id,
+        correlation_id,
+        client_order_id,
+    }
+    .encode_to_vec())
 }
 
 pub fn build_get_account_proto(account: &[u8], correlation_id_bytes: &[u8]) -> Vec<u8> {
@@ -705,6 +745,13 @@ fn decode_node_response_variant(
             let a = sequencer::TpslAck::decode(payload)?;
             Ok(NodeResponseKind::TpslAck(tpsl_ack_from_proto(a)))
         }
+        "get_order" => {
+            let reply = sequencer::GetOrderReply::decode(payload)?;
+            Ok(NodeResponseKind::GetOrder {
+                correlation_id: reply.correlation_id,
+                order: reply.order.map(|row| Box::new(parse_order_row(row))),
+            })
+        }
         "node_ready" => Ok(NodeResponseKind::Unknown),
         _ => Ok(NodeResponseKind::Unknown),
     }
@@ -815,7 +862,22 @@ pub enum NodeResponseKind {
     BatchModifyAck(crate::types::BatchModifyAck),
     CountAck(CountAck),
     TpslAck(TpslAck),
+    GetOrder {
+        correlation_id: Vec<u8>,
+        order: Option<Box<OrderRow>>,
+    },
     Unknown,
+}
+
+impl NodeResponseKind {
+    pub(crate) fn body_correlation_id(&self) -> Option<&[u8]> {
+        match self {
+            Self::Ack { correlation_id, .. } | Self::GetOrder { correlation_id, .. } => {
+                Some(correlation_id)
+            }
+            _ => None,
+        }
+    }
 }
 
 pub fn parse_node_response(data: &[u8]) -> Result<NodeResponseKind, GodarkError> {
@@ -847,6 +909,76 @@ pub fn parse_node_response_with_expected(
         }
     }
     first
+}
+
+const ORDER_NOT_FOUND: u32 = 2003;
+
+/// Decode a private Get Order body. A missing row and `ORDER_NOT_FOUND` are
+/// the same [`GodarkError::NotFound`] (unknown id and non-owner are not distinct).
+pub fn parse_get_order_reply(data: &[u8], message_type: &str) -> Result<OrderRow, GodarkError> {
+    interpret_get_order(parse_node_response_with_expected(data, Some(message_type))?)
+}
+
+pub(crate) fn interpret_get_order(kind: NodeResponseKind) -> Result<OrderRow, GodarkError> {
+    match kind {
+        NodeResponseKind::GetOrder {
+            order: Some(row), ..
+        } => Ok(*row),
+        NodeResponseKind::GetOrder { order: None, .. } => Err(GodarkError::NotFound),
+        NodeResponseKind::Ack {
+            success: false,
+            error_code: Some(ORDER_NOT_FOUND),
+            ..
+        } => Err(GodarkError::NotFound),
+        NodeResponseKind::Ack {
+            success: false,
+            error_code,
+            reject_text,
+            ..
+        } => Err(crate::order_error_code::make_order_error_from_code(
+            error_code,
+            reject_text.as_deref(),
+        )),
+        other => Err(GodarkError::Order {
+            message: format!("expected get_order, got {other:?}"),
+            error_code: None,
+            user_message: None,
+        }),
+    }
+}
+
+fn parse_order_row(row: sequencer::OrderRow) -> OrderRow {
+    OrderRow {
+        order_id: row.order_id.to_string(),
+        symbol_id: row.symbol_id,
+        side: Side::from_proto(row.side),
+        order_type: OrderType::from_proto(row.order_type),
+        price: row.price,
+        quantity: row.quantity,
+        filled_qty: row.filled_qty,
+        remaining_qty: row.remaining_qty,
+        order_status: OrderStatus::from_proto(row.order_status),
+        time_in_force: TimeInForce::from_proto(row.time_in_force),
+        leverage: row.leverage,
+        timestamp: row.timestamp,
+        correlation_id: correlation_id_to_u128(&row.correlation_id),
+        expiry_time: row.expiry_time,
+        reduce_only: row.reduce_only,
+        post_only: row.post_only,
+        take_profit: row.take_profit,
+        stop_loss: row.stop_loss,
+        tpsl_status: row.tpsl_status,
+        close_reason: row.close_reason,
+        peg_offset_bps: row.peg_offset_bps,
+        trigger_price: row.trigger_price,
+        avg_fill_price: row.avg_fill_price,
+        cancel_reason: row.cancel_reason.and_then(CancelReason::from_proto),
+        reject_reason_code: row.reject_reason_code,
+        realized_pnl: row.realized_pnl,
+        trading_fee: row.trading_fee,
+        terminal_timestamp: row.terminal_timestamp,
+        client_order_id: row.client_order_id,
+    }
 }
 
 fn tpsl_ack_from_proto(ack: sequencer::TpslAck) -> TpslAck {
@@ -1324,6 +1456,119 @@ mod tests {
             place.stp_mode,
             crate::enums::StpMode::CancelAggressor.to_proto()
         );
+        assert!(place.client_order_id.is_none());
+    }
+
+    #[test]
+    fn client_order_id_is_sealed_in_place_and_get_order_round_trips() {
+        let options = PlaceOrderOptions {
+            client_order_id: Some("  bot-7  ".into()),
+            ..PlaceOrderOptions::default()
+        };
+        let bytes = build_place_order_proto(
+            42,
+            Side::Buy,
+            OrderType::Limit,
+            Some("1"),
+            &TEST_ACCOUNT,
+            Some("100"),
+            TimeInForce::Gtc,
+            false,
+            None,
+            None,
+            &TEST_CORR,
+            options,
+            0,
+            TEST_DECIMALS,
+        )
+        .expect("build");
+        let place = sequencer::PlaceOrderInput::decode(bytes.as_slice()).expect("decode");
+        assert_eq!(place.client_order_id.as_deref(), Some("bot-7"));
+
+        let by_client = build_get_order_proto(&TEST_ACCOUNT, 0, Some("bot-7"), &TEST_CORR)
+            .expect("get by client");
+        let req = sequencer::GetOrderRequest::decode(by_client.as_slice()).expect("decode");
+        assert_eq!(req.order_id, 0);
+        assert_eq!(req.client_order_id.as_deref(), Some("bot-7"));
+
+        let by_id = build_get_order_proto(&TEST_ACCOUNT, 99, None, &TEST_CORR).expect("get by id");
+        let req = sequencer::GetOrderRequest::decode(by_id.as_slice()).expect("decode");
+        assert_eq!(req.order_id, 99);
+        assert!(req.client_order_id.is_none());
+        assert!(build_get_order_proto(&TEST_ACCOUNT, 99, Some("bot-7"), &TEST_CORR).is_err());
+        assert!(build_get_order_proto(&TEST_ACCOUNT, 0, None, &TEST_CORR).is_err());
+
+        let reply = sequencer::GetOrderReply {
+            correlation_id: u128::from_be_bytes(TEST_CORR).to_le_bytes().to_vec(),
+            order: Some(sequencer::OrderRow {
+                order_id: 99,
+                symbol_id: 42,
+                side: Side::Sell.to_proto(),
+                order_type: OrderType::Limit.to_proto(),
+                price: "100".into(),
+                quantity: "2".into(),
+                filled_qty: "0.5".into(),
+                remaining_qty: "1.5".into(),
+                order_status: OrderStatus::PartiallyFilled.to_proto(),
+                time_in_force: TimeInForce::Gtc.to_proto(),
+                leverage: 3,
+                timestamp: 7,
+                correlation_id: u128::from_be_bytes(TEST_CORR).to_le_bytes().to_vec(),
+                expiry_time: None,
+                reduce_only: true,
+                post_only: false,
+                take_profit: None,
+                stop_loss: None,
+                tpsl_status: None,
+                close_reason: None,
+                peg_offset_bps: None,
+                trigger_price: None,
+                avg_fill_price: Some("101".into()),
+                cancel_reason: None,
+                reject_reason_code: None,
+                realized_pnl: None,
+                trading_fee: Some("0.01".into()),
+                terminal_timestamp: None,
+                client_order_id: Some("bot-7".into()),
+            }),
+        };
+        let row = parse_get_order_reply(&reply.encode_to_vec(), "get_order").expect("row");
+        assert_eq!(row.order_id, "99");
+        assert_eq!(row.order_status, OrderStatus::PartiallyFilled);
+        assert_eq!(row.quantity, "2");
+        assert_eq!(row.filled_qty, "0.5");
+        assert_eq!(row.remaining_qty, "1.5");
+        assert_eq!(row.client_order_id.as_deref(), Some("bot-7"));
+        assert_eq!(row.trading_fee.as_deref(), Some("0.01"));
+        assert!(row.reduce_only);
+
+        let missing = sequencer::GetOrderReply {
+            correlation_id: Vec::new(),
+            order: None,
+        };
+        assert!(matches!(
+            parse_get_order_reply(&missing.encode_to_vec(), "get_order"),
+            Err(GodarkError::NotFound)
+        ));
+
+        let ack = sequencer::AckMessage {
+            sequence: 1,
+            order_id: 0,
+            correlation_id: Vec::new(),
+            pool_ack: None,
+            reject_text: Some("nope".into()),
+            ack_outcome: Some(sequencer::AckOutcomeWire {
+                kind: sequencer::AckOutcomeKind::SystemFailed as i32,
+                order_status: None,
+                business_error_code: Some(ORDER_NOT_FOUND),
+                system_error_code: None,
+            }),
+            rest_error_code: None,
+        };
+        assert!(matches!(
+            parse_get_order_reply(&ack.encode_to_vec(), "ack"),
+            Err(GodarkError::NotFound)
+        ));
     }
 
     #[test]

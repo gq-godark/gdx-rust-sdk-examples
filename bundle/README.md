@@ -110,10 +110,7 @@ Environment names only (values stay in `.env`): `GODARK_API_KEY_ID`,
    (`"0.001"`, a post-only limit at least 500 away from the live mark).
    `slippage_bps` applies only to `MARKET` and `STOP_MARKET`. A peg
    (`peg_offset_bps`) is not post-only unless you set `post_only: true`.
-5. **Client order id.** Set `PlaceOrderOptions.client_order_id` on a
-   WebSocket place. The SDK registers it only after that place succeeds, and
-   caches the mapping only after `_register_coid` returns HTTP 200. A REST
-   place does not register the id.
+5. **Client order id.** Set `PlaceOrderOptions.client_order_id` on the encrypted place. The sequencer owns the live mapping. There is no `_register_coid`. If the place outcome is unknown, query by that id before retrying, then cancel the venue order id.
 6. **Read a position.** `get_positions()` (REST) or the `positions` channel
    (`take_positions_snapshot_receiver`).
 7. **Cancel.** `cancel_order(&order_id, symbol)`.

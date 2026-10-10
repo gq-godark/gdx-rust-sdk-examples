@@ -16,6 +16,7 @@ mod instruments;
 mod order_error_catalog;
 mod order_error_code;
 mod order_error_reasons;
+mod order_recovery;
 mod proto_bridge;
 mod rest_client;
 mod rest_transport;
@@ -75,8 +76,8 @@ pub use types::{
     BatchCancelLegResult, BatchModifyAck, BatchModifyLegInput, BatchModifyLegResult, Confirmation,
     CountAck, FundingRateUpdate, LeverageSetting, LeverageSettings, MassQuoteAck,
     MassQuoteLegInput, MassQuoteLegResult, MeProfile, OpenOrderRow, OpenOrdersSnapshot, OrderAck,
-    OrderUpdate, PlaceOrderOptions, PositionRow, PositionsSnapshot, PositionsSnapshotSource,
-    ReconnectEvent, SystemHealthUpdate, TpslAck,
+    OrderRow, OrderUpdate, PlaceOrderOptions, PositionRow, PositionsSnapshot,
+    PositionsSnapshotSource, ReconnectEvent, SystemHealthUpdate, TpslAck,
 };
 pub use ws_admit_error_code::{
     find as find_ws_admit_error, WsAdmitErrorEntry, WS_ADMIT_ERROR_CODES,

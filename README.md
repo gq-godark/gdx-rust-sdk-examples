@@ -159,10 +159,7 @@ order. Environment **names** (values live in `.env`):
    post-only limit at least 500 away from the live mark). `slippage_bps` is
    only for `MARKET` and `STOP_MARKET`.
    `peg_offset_bps` does not imply post-only; set `post_only` yourself.
-6. **Client order id** — registered only after a successful WebSocket place.
-   The local cache is written only after `POST /api/v1/orders/_register_coid`
-   returns HTTP 200. REST `place_order` forwards the id in the body and does
-   **not** register it.
+6. **Client order id** — a bot-generated id is sealed inside the encrypted place. The sequencer owns the live mapping. There is no `_register_coid`. If the place outcome is unknown, query by that id before retrying, then cancel the venue order id. Disconnect does not cancel resting orders.
 7. **Read position** — REST `get_positions()` or the `positions` subscription
    via `take_positions_snapshot_receiver()`.
 8. **Cancel** — `cancel_order(order_id, symbol)` (WebSocket or REST).

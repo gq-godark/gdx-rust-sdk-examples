@@ -112,9 +112,7 @@ integers. Invalid strings are rejected before sealing.
 `slippage_bps` applies only to `MARKET` and `STOP_MARKET` (`None` uses the
 venue limit). Peg (`peg_offset_bps`) is not post-only.
 
-A client order id is registered only after a successful WebSocket place, and
-cached only after `_register_coid` returns HTTP 200. REST place does not
-register it.
+A bot-generated client order id is sealed inside the encrypted place. The sequencer owns the live mapping. There is no `_register_coid`. Query by that id before retrying an unknown place, then cancel the venue order id. Disconnect does not cancel resting orders.
 
 `Confirmation::Book` waits beyond the fast acknowledgement for a matching
 order update. `Confirmation::Ack` returns at the sequencer acknowledgement
@@ -166,8 +164,7 @@ Encrypted REST methods:
 
 REST reads:
 
-- `get_order(order_id)` and `get_order_by_client_id(client_id)` perform
-  authenticated plaintext status lookups.
+- `get_order(order_id)` and `get_order_by_client_id(client_id)` return the owner's encrypted private order row.
 - `await_terminal_status(...)` polls until filled, cancelled, or rejected.
 - `get_leverage()` returns typed leverage settings.
 - `get_funding_rates()`, `get_open_interest()`, and `get_volume()` return

@@ -132,14 +132,10 @@ pub struct PlaceOrderOptions {
     pub stop_loss_price: Option<String>,
     /// Max walk vs mark for market / stop-market (basis points). `None` → venue max.
     pub slippage_bps: Option<u32>,
-    /// Cleartext client order id. After a successful WebSocket place ack,
-    /// [`GodarkClient`](crate::GodarkClient) posts this id to
-    /// `POST /api/v1/orders/_register_coid` with the header correlation id
-    /// (decimal `u128`) and the decimal `order_id`. The process-local cache is
-    /// written only after HTTP 200. A non-200 response fails the place call.
-    /// The edge arms place correlation for WebSocket Place only, so
-    /// [`GodarkRestClient`](crate::GodarkRestClient) place leaves this id
-    /// unregistered on the edge.
+    /// Bot client id. Sealed inside `PlaceOrderInput`. The sequencer maps
+    /// `(account, client_order_id)` to the venue order while that order is live
+    /// and returns the original order on a duplicate live place. There is no
+    /// edge registration call.
     pub client_order_id: Option<String>,
 }
 
@@ -405,6 +401,46 @@ pub struct FundingRateUpdate {
     pub timestamp: u64,
     /// Last applied hourly rate, decimal fraction.
     pub last_funding_rate: String,
+}
+
+/// Private order row from decrypted `GetOrderReply`.
+///
+/// Working, parked, and retained terminal orders share this shape. `quantity`
+/// is the original size. Unknown ids and orders owned by another account are
+/// both [`crate::GodarkError::NotFound`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderRow {
+    pub order_id: String,
+    pub symbol_id: u64,
+    pub side: Side,
+    pub order_type: OrderType,
+    pub price: String,
+    pub quantity: String,
+    pub filled_qty: String,
+    pub remaining_qty: String,
+    pub order_status: OrderStatus,
+    pub time_in_force: TimeInForce,
+    pub leverage: u32,
+    pub timestamp: u64,
+    pub correlation_id: u128,
+    pub expiry_time: Option<u64>,
+    pub reduce_only: bool,
+    pub post_only: bool,
+    pub take_profit: Option<String>,
+    pub stop_loss: Option<String>,
+    /// Proto `TpslStatus` value, when set.
+    pub tpsl_status: Option<i32>,
+    /// Proto `CloseReason` value, when set.
+    pub close_reason: Option<i32>,
+    pub peg_offset_bps: Option<i32>,
+    pub trigger_price: Option<String>,
+    pub avg_fill_price: Option<String>,
+    pub cancel_reason: Option<CancelReason>,
+    pub reject_reason_code: Option<u32>,
+    pub realized_pnl: Option<String>,
+    pub trading_fee: Option<String>,
+    pub terminal_timestamp: Option<u64>,
+    pub client_order_id: Option<String>,
 }
 
 /// One working order from a [`OpenOrdersSnapshot`].

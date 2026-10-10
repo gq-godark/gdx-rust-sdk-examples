@@ -101,6 +101,9 @@ Live snapshot reads (same envelope, `request_type` snake_case in the header):
 | `get_open_orders()` | `POST /api/v1/openOrders` | `get_open_orders` | `open_orders_snapshot` |
 | `get_positions()` | `POST /api/v1/positions` | `get_positions` | `positions_snapshot` |
 | `get_account()` | `POST /api/v1/account` | `get_account` | `account_margin_update` |
+| `get_order()` / `get_order_by_client_id()` | `POST /api/v1/orders` | `get_order` | `get_order` (`OrderRow`) |
+
+`PlaceOrderOptions::client_order_id` is sealed inside `PlaceOrderInput`. Get-by-client-id sends encrypted Get Order with that id and `order_id` unset. Cancel-by-client-id is that query followed by cancel of the returned venue id. A place that times out or disconnects before a definitive ack queries Get Order by the client id: a row is returned, a confirmed miss is `GodarkError::PlaceAbsent` (safe to retry), and a failed query is `GodarkError::UnknownOutcome` (do not retry the place). Unknown orders and orders owned by someone else are both `GodarkError::NotFound`. Disconnect does not cancel orders.
 
 ## Testing
 

@@ -761,6 +761,8 @@ pub enum OrderErrorCode {
     SequencerBusy = 3011,
     SequenceGap = 3012,
     RequestTypeMismatch = 3015,
+    /// The account already has its share of the symbol's order backlog queued.
+    AccountBacklogFull = 3016,
     EpochStale = 4001,
     InternalError = 9999,
 }
@@ -824,6 +826,7 @@ impl OrderErrorCode {
             Self::SequencerBusy => "ORDER_ERROR_CODE_SEQUENCER_BUSY",
             Self::SequenceGap => "ORDER_ERROR_CODE_SEQUENCE_GAP",
             Self::RequestTypeMismatch => "ORDER_ERROR_CODE_REQUEST_TYPE_MISMATCH",
+            Self::AccountBacklogFull => "ORDER_ERROR_CODE_ACCOUNT_BACKLOG_FULL",
             Self::EpochStale => "ORDER_ERROR_CODE_EPOCH_STALE",
             Self::InternalError => "ORDER_ERROR_CODE_INTERNAL_ERROR",
         }
@@ -902,6 +905,7 @@ impl OrderErrorCode {
             "ORDER_ERROR_CODE_SEQUENCER_BUSY" => Some(Self::SequencerBusy),
             "ORDER_ERROR_CODE_SEQUENCE_GAP" => Some(Self::SequenceGap),
             "ORDER_ERROR_CODE_REQUEST_TYPE_MISMATCH" => Some(Self::RequestTypeMismatch),
+            "ORDER_ERROR_CODE_ACCOUNT_BACKLOG_FULL" => Some(Self::AccountBacklogFull),
             "ORDER_ERROR_CODE_EPOCH_STALE" => Some(Self::EpochStale),
             "ORDER_ERROR_CODE_INTERNAL_ERROR" => Some(Self::InternalError),
             _ => None,

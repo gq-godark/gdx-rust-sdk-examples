@@ -1,0 +1,162 @@
+//! Recover a place whose ack never arrived.
+//!
+//! A timeout or disconnect before a definitive ack is not a reason to submit
+//! the place again. When the place carried a `client_order_id`, query private
+//! Get Order. An existing row is the place result. A confirmed miss may be
+//! retried. A failed query is [`GodarkError::UnknownOutcome`].
+
+use crate::error::GodarkError;
+use crate::types::{OrderAck, OrderRow};
+
+/// Transport died or timed out before the sequencer ack was definitive.
+pub(crate) fn outcome_is_unconfirmed(err: &GodarkError) -> bool {
+    match err {
+        GodarkError::Timeout(_) | GodarkError::WebSocket(_) => true,
+        // HTTP status lines are answers from the edge. Reqwest/disconnect
+        // failures are not.
+        GodarkError::Connection(msg) => !msg.contains("HTTP "),
+        _ => false,
+    }
+}
+
+pub(crate) fn ack_from_order_row(row: OrderRow) -> OrderAck {
+    OrderAck {
+        order_id: row.order_id,
+        success: true,
+        sequence: String::new(),
+        error_code: None,
+        error: None,
+    }
+}
+
+/// Resolve an unconfirmed place. Does not submit another place.
+pub(crate) async fn recover_unconfirmed_place<F, Fut>(
+    client_order_id: Option<&str>,
+    place_err: GodarkError,
+    query: F,
+) -> Result<OrderAck, GodarkError>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<OrderRow, GodarkError>>,
+{
+    if !outcome_is_unconfirmed(&place_err) {
+        return Err(place_err);
+    }
+    let Some(coid) = client_order_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Err(GodarkError::UnknownOutcome(format!(
+            "place outcome unknown ({place_err}); no client_order_id to query; do not retry the place"
+        )));
+    };
+    match query().await {
+        Ok(row) => Ok(ack_from_order_row(row)),
+        Err(GodarkError::NotFound) => Err(GodarkError::PlaceAbsent(format!(
+            "client_order_id {coid} is absent; retry the place with the same client_order_id"
+        ))),
+        Err(err) => Err(GodarkError::UnknownOutcome(format!(
+            "place outcome unknown ({place_err}); get order failed ({err}); do not retry the place"
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::enums::{OrderStatus, OrderType, Side, TimeInForce};
+
+    fn row(order_id: &str) -> OrderRow {
+        OrderRow {
+            order_id: order_id.into(),
+            symbol_id: 1,
+            side: Side::Buy,
+            order_type: OrderType::Limit,
+            price: "1".into(),
+            quantity: "1".into(),
+            filled_qty: "0".into(),
+            remaining_qty: "1".into(),
+            order_status: OrderStatus::New,
+            time_in_force: TimeInForce::Gtc,
+            leverage: 1,
+            timestamp: 1,
+            correlation_id: 2,
+            expiry_time: None,
+            reduce_only: false,
+            post_only: false,
+            take_profit: None,
+            stop_loss: None,
+            tpsl_status: None,
+            close_reason: None,
+            peg_offset_bps: None,
+            trigger_price: None,
+            avg_fill_price: None,
+            cancel_reason: None,
+            reject_reason_code: None,
+            realized_pnl: None,
+            trading_fee: None,
+            terminal_timestamp: None,
+            client_order_id: Some("bot-1".into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn found_order_is_returned_and_absent_may_be_retried() {
+        let found = recover_unconfirmed_place(
+            Some("bot-1"),
+            GodarkError::Timeout("ack".into()),
+            || async { Ok(row("42")) },
+        )
+        .await
+        .expect("found");
+        assert_eq!(found.order_id, "42");
+        assert!(found.success);
+
+        let absent = recover_unconfirmed_place(
+            Some("bot-1"),
+            GodarkError::Connection("reset by peer".into()),
+            || async { Err(GodarkError::NotFound) },
+        )
+        .await
+        .expect_err("absent");
+        assert!(matches!(absent, GodarkError::PlaceAbsent(_)));
+    }
+
+    #[tokio::test]
+    async fn query_failure_is_unknown_and_does_not_hide_definitive_rejects() {
+        let unknown = recover_unconfirmed_place(
+            Some("bot-1"),
+            GodarkError::Timeout("ack".into()),
+            || async { Err(GodarkError::Connection("HTTP 503".into())) },
+        )
+        .await
+        .expect_err("query failed");
+        assert!(
+            matches!(unknown, GodarkError::UnknownOutcome(_)),
+            "{unknown:?}"
+        );
+
+        let no_id = recover_unconfirmed_place(
+            None,
+            GodarkError::WebSocket(tokio_tungstenite::tungstenite::Error::ConnectionClosed),
+            || async { unreachable!("must not query") },
+        )
+        .await
+        .expect_err("no id");
+        assert!(matches!(no_id, GodarkError::UnknownOutcome(_)));
+
+        let rejected = recover_unconfirmed_place(
+            Some("bot-1"),
+            GodarkError::Order {
+                message: "no".into(),
+                error_code: Some("ORDER_NOT_FOUND".into()),
+                user_message: None,
+            },
+            || async { unreachable!("definitive") },
+        )
+        .await
+        .expect_err("reject");
+        assert!(matches!(rejected, GodarkError::Order { .. }));
+
+        assert!(!outcome_is_unconfirmed(&GodarkError::Connection(
+            "HTTP 400: bad".into()
+        )));
+    }
+}

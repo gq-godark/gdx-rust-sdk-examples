@@ -197,17 +197,91 @@ pub struct GetAccountRequest {
 pub struct GetOrderRequest {
     #[prost(bytes = "vec", tag = "1")]
     pub account: ::prost::alloc::vec::Vec<u8>,
+    /// Venue order id. Zero when `client_order_id` selects the order.
     #[prost(uint64, tag = "2")]
     pub order_id: u64,
     #[prost(bytes = "vec", tag = "3")]
     pub correlation_id: ::prost::alloc::vec::Vec<u8>,
+    /// Bot client id from place. Exactly one of `order_id` and this field.
+    #[prost(string, optional, tag = "4")]
+    pub client_order_id: ::core::option::Option<::prost::alloc::string::String>,
 }
-/// v1: present only when the caller owns a working / parked ticket.
-/// Same miss as cancel: UnknownOrder → OrderNotFound. No OpenOrderRow.
+/// Private order for the authenticated owner. Working, parked, and retained
+/// terminal orders share this row. Field numbers 1–24 match `OpenOrderRow`.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct OrderRow {
+    #[prost(uint64, tag = "1")]
+    pub order_id: u64,
+    #[prost(uint64, tag = "2")]
+    pub symbol_id: u64,
+    #[prost(enumeration = "super::super::common::v1::Side", tag = "3")]
+    pub side: i32,
+    #[prost(enumeration = "super::super::common::v1::OrderType", tag = "4")]
+    pub order_type: i32,
+    #[prost(string, tag = "5")]
+    pub price: ::prost::alloc::string::String,
+    #[prost(string, tag = "6")]
+    pub quantity: ::prost::alloc::string::String,
+    #[prost(string, tag = "7")]
+    pub filled_qty: ::prost::alloc::string::String,
+    #[prost(string, tag = "8")]
+    pub remaining_qty: ::prost::alloc::string::String,
+    #[prost(enumeration = "super::super::common::v1::OrderStatus", tag = "9")]
+    pub order_status: i32,
+    #[prost(enumeration = "super::super::common::v1::TimeInForce", tag = "10")]
+    pub time_in_force: i32,
+    #[prost(uint32, tag = "11")]
+    pub leverage: u32,
+    #[prost(uint64, tag = "12")]
+    pub timestamp: u64,
+    #[prost(bytes = "vec", tag = "13")]
+    pub correlation_id: ::prost::alloc::vec::Vec<u8>,
+    #[prost(uint64, optional, tag = "14")]
+    pub expiry_time: ::core::option::Option<u64>,
+    #[prost(bool, tag = "15")]
+    pub reduce_only: bool,
+    #[prost(bool, tag = "16")]
+    pub post_only: bool,
+    #[prost(string, optional, tag = "17")]
+    pub take_profit: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "18")]
+    pub stop_loss: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(enumeration = "super::super::common::v1::TpslStatus", optional, tag = "20")]
+    pub tpsl_status: ::core::option::Option<i32>,
+    #[prost(enumeration = "super::super::common::v1::CloseReason", optional, tag = "21")]
+    pub close_reason: ::core::option::Option<i32>,
+    #[prost(sint32, optional, tag = "23")]
+    pub peg_offset_bps: ::core::option::Option<i32>,
+    #[prost(string, optional, tag = "24")]
+    pub trigger_price: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "25")]
+    pub avg_fill_price: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(
+        enumeration = "super::super::common::v1::CancelReason",
+        optional,
+        tag = "26"
+    )]
+    pub cancel_reason: ::core::option::Option<i32>,
+    #[prost(uint32, optional, tag = "27")]
+    pub reject_reason_code: ::core::option::Option<u32>,
+    #[prost(string, optional, tag = "28")]
+    pub realized_pnl: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "29")]
+    pub trading_fee: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(uint64, optional, tag = "30")]
+    pub terminal_timestamp: ::core::option::Option<u64>,
+    /// Bot client id echoed from place, when the order had one.
+    #[prost(string, optional, tag = "31")]
+    pub client_order_id: ::core::option::Option<::prost::alloc::string::String>,
+}
+/// Present only when the caller owns the order. Unknown ids and other
+/// accounts are the same OrderNotFound; this reply is not sent for those.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct GetOrderReply {
     #[prost(bytes = "vec", tag = "1")]
     pub correlation_id: ::prost::alloc::vec::Vec<u8>,
+    #[prost(message, optional, tag = "2")]
+    pub order: ::core::option::Option<OrderRow>,
 }
 /// One row of the open-orders snapshot. Mirrors the key fields the UI needs
 /// to display and reconcile working orders after a refresh.
@@ -435,6 +509,11 @@ pub struct PlaceOrderInput {
     /// Exclusive with quantity. Sequencer: qty = notional / price, truncated.
     #[prost(string, optional, tag = "29")]
     pub quote_notional: ::core::option::Option<::prost::alloc::string::String>,
+    /// Bot-generated client id. Encrypted with the place body. The sequencer
+    /// maps (account, client_order_id) to the venue order id while that order
+    /// is live. A second live place with the same pair returns the original.
+    #[prost(string, optional, tag = "30")]
+    pub client_order_id: ::core::option::Option<::prost::alloc::string::String>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ModifyOrderInput {
@@ -740,7 +819,7 @@ pub struct TpslUpdate {
 pub struct EdgeSequencerRequest {
     #[prost(
         oneof = "edge_sequencer_request::Inner",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 25, 26, 27, 28, 29"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 25, 26, 27, 28, 29, 30, 31"
     )]
     pub inner: ::core::option::Option<edge_sequencer_request::Inner>,
 }
@@ -804,7 +883,54 @@ pub mod edge_sequencer_request {
         Reverse(super::ReverseInput),
         #[prost(message, tag = "29")]
         GetOrder(super::GetOrderRequest),
+        #[prost(message, tag = "30")]
+        RegisterMarket(super::RegisterMarketRequest),
+        #[prost(message, tag = "31")]
+        SetMarketFunding(super::SetMarketFundingRequest),
     }
+}
+/// Funding fields are bps per 8-hour period, settled hourly at 1/8.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct RegisterMarketRequest {
+    #[prost(string, tag = "1")]
+    pub symbol: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub base: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub quote: ::prost::alloc::string::String,
+    #[prost(string, tag = "4")]
+    pub pyth_feed_id: ::prost::alloc::string::String,
+    #[prost(uint32, tag = "5")]
+    pub pyth_lazer_id: u32,
+    #[prost(uint32, tag = "6")]
+    pub max_leverage: u32,
+    #[prost(uint32, tag = "7")]
+    pub price_decimals: u32,
+    #[prost(uint32, tag = "8")]
+    pub quantity_decimals: u32,
+    #[prost(uint64, tag = "9")]
+    pub tick_size_units: u64,
+    #[prost(uint64, tag = "10")]
+    pub lot_size_units: u64,
+    #[prost(uint64, tag = "11")]
+    pub max_order_size_units: u64,
+    #[prost(int64, tag = "12")]
+    pub interest_rate_bps: i64,
+    #[prost(int64, tag = "13")]
+    pub max_funding_rate_bps: i64,
+    #[prost(int64, optional, tag = "14")]
+    pub interest_clamp_bps: ::core::option::Option<i64>,
+}
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct SetMarketFundingRequest {
+    #[prost(uint64, tag = "1")]
+    pub symbol_id: u64,
+    #[prost(int64, tag = "2")]
+    pub interest_rate_bps: i64,
+    #[prost(int64, tag = "3")]
+    pub max_funding_rate_bps: i64,
+    #[prost(int64, optional, tag = "4")]
+    pub interest_clamp_bps: ::core::option::Option<i64>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ListMarketRequest {

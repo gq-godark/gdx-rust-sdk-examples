@@ -150,10 +150,7 @@ inputs; pass venue decimal strings and let `normalize_decimal` validate them.
 `STOP_MARKET` (basis points; `None` delegates to the venue limit). A peg
 (`peg_offset_bps`) is not post-only; `post_only` stays false unless you set it.
 
-`client_order_id` is registered with `POST /api/v1/orders/_register_coid`
-only after a successful WebSocket place. The process-local cache is written
-only after that call returns HTTP 200. REST `place_order` does not register
-the id.
+A bot-generated `client_order_id` is sealed inside the encrypted place. The sequencer owns the live mapping. There is no `POST /orders/_register_coid`. If the place outcome is unknown, query Get Order by that client id before retrying, then cancel the returned venue order id. Disconnect does not cancel resting orders.
 
 `Confirmation::Book` is the safe placement default. `Confirmation::Ack`
 returns at the sequencer acknowledgement boundary, so callers must consume
@@ -207,8 +204,7 @@ let account_margin = client.get_account().await?;
 | `batch_modify(...)` | Encrypted post-only batch amend, 1–20 legs |
 
 The REST `place_order(...)` signature supports the base placement fields plus
-an optional `client_order_id` on the request body. That id is not registered
-on the edge and is not written to the WebSocket coid cache. REST place does
+an optional `client_order_id` sealed inside the encrypted place. The sequencer owns the live mapping. REST place does
 not expose `PlaceOrderOptions`, explicit confirmation selection, or
 `slippage_bps`.
 
@@ -216,8 +212,8 @@ not expose `PlaceOrderOptions`, explicit confirmation selection, or
 
 | Method | Behavior |
 |---|---|
-| `get_order(order_id)` | Authenticated plaintext status lookup |
-| `get_order_by_client_id(client_id)` | Authenticated plaintext lookup |
+| `get_order(order_id)` | Encrypted private order row for the owner |
+| `get_order_by_client_id(client_id)` | Same row, selected by the bot client id |
 | `await_terminal_status(...)` | Poll lookup until filled, cancelled, or rejected |
 | `get_leverage()` | Authenticated leverage snapshot |
 | `get_funding_rates()` | Public funding-rate snapshot |
