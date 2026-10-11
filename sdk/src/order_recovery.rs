@@ -48,6 +48,13 @@ where
         )));
     };
     match query().await {
+        Ok(row) if row.order_status == crate::enums::OrderStatus::Rejected => {
+            Err(GodarkError::Order {
+                message: "order rejected".into(),
+                error_code: row.reject_reason_code.map(|code| code.to_string()),
+                user_message: None,
+            })
+        }
         Ok(row) => Ok(ack_from_order_row(row)),
         Err(GodarkError::NotFound) => Err(GodarkError::PlaceAbsent(format!(
             "client_order_id {coid} is absent; retry the place with the same client_order_id"
@@ -158,5 +165,16 @@ mod tests {
         assert!(!outcome_is_unconfirmed(&GodarkError::Connection(
             "HTTP 400: bad".into()
         )));
+
+        let mut rejected_row = row("42");
+        rejected_row.order_status = OrderStatus::Rejected;
+        let rejected_recovery = recover_unconfirmed_place(
+            Some("bot-1"),
+            GodarkError::Timeout("ack".into()),
+            || async { Ok(rejected_row) },
+        )
+        .await
+        .expect_err("rejected row");
+        assert!(matches!(rejected_recovery, GodarkError::Order { .. }));
     }
 }

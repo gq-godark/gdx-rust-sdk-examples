@@ -913,8 +913,8 @@ pub fn parse_node_response_with_expected(
 
 const ORDER_NOT_FOUND: u32 = 2003;
 
-/// Decode a private Get Order body. A missing row and `ORDER_NOT_FOUND` are
-/// the same [`GodarkError::NotFound`] (unknown id and non-owner are not distinct).
+/// Decode a private Get Order body. Only an explicit `ORDER_NOT_FOUND` ack is
+/// authoritative absence; a missing row is a malformed/ambiguous response.
 pub fn parse_get_order_reply(data: &[u8], message_type: &str) -> Result<OrderRow, GodarkError> {
     interpret_get_order(parse_node_response_with_expected(data, Some(message_type))?)
 }
@@ -924,7 +924,9 @@ pub(crate) fn interpret_get_order(kind: NodeResponseKind) -> Result<OrderRow, Go
         NodeResponseKind::GetOrder {
             order: Some(row), ..
         } => Ok(*row),
-        NodeResponseKind::GetOrder { order: None, .. } => Err(GodarkError::NotFound),
+        NodeResponseKind::GetOrder { order: None, .. } => Err(GodarkError::InvalidInput(
+            "malformed Get Order reply: missing venue order".into(),
+        )),
         NodeResponseKind::Ack {
             success: false,
             error_code: Some(ORDER_NOT_FOUND),
@@ -1548,7 +1550,7 @@ mod tests {
         };
         assert!(matches!(
             parse_get_order_reply(&missing.encode_to_vec(), "get_order"),
-            Err(GodarkError::NotFound)
+            Err(GodarkError::InvalidInput(_))
         ));
 
         let ack = sequencer::AckMessage {
