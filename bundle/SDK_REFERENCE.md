@@ -4,7 +4,7 @@ The bundled `godark` crate provides two client surfaces:
 
 - `GodarkClient`: persistent HPKE-encrypted WebSocket trading and push streams.
 - `GodarkRestClient`: bearer authentication, one-shot HPKE-encrypted REST
-  commands and snapshots, plaintext authenticated order lookup, and public
+  commands and snapshots, encrypted authenticated order lookup, and public
   market-data snapshots.
 
 The examples place post-only `LIMIT` orders priced from a live mark, and exit
@@ -170,7 +170,7 @@ REST reads:
 - `get_funding_rates()`, `get_open_interest()`, and `get_volume()` return
   public `serde_json::Value` snapshots.
 
-Plaintext lookup does not mean order flow is plaintext. Placement,
+Get Order is an encrypted private lookup; order flow remains encrypted. Placement,
 modification, cancellation, leverage update, account/open-order/position
 snapshots, and the supported batch commands are HPKE encrypted.
 

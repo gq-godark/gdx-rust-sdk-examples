@@ -99,9 +99,9 @@ Environment names only (values stay in `.env`): `GODARK_API_KEY_ID`,
 1. **REST auth.** `GodarkRestClient::connect` posts
    `POST /api/v1/auth/token` (`client_credentials`) and keeps the
    `access_token`.
-2. **WebSocket login.** `GodarkClient::connect` mints that same REST access
-   token and sends it as the `/ws/v1` `login` frame. Do not send
-   `key_id:secret:passphrase` on the socket.
+2. **WebSocket login.** `GodarkClient::connect` signs
+   `{timestamp}GET/ws/v1` with HMAC-SHA256 and sends `api_key`, passphrase,
+   timestamp, and signature. It does not mint or use a REST access token.
 3. **Subscribe.** Channels on `/ws/v1` are `orders`, `positions`, `volume`,
    `open_interest`, and `funding_rate`. There is no `trades` or L2 channel.
    Take `take_open_orders_snapshot_receiver()` before `connect`; an

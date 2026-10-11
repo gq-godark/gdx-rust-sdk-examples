@@ -6,7 +6,7 @@ client surfaces:
 
 - `GodarkClient`: persistent HPKE-encrypted WebSocket trading and push streams.
 - `GodarkRestClient`: bearer authentication, one-shot HPKE-encrypted REST
-  commands and snapshots, plaintext authenticated order lookup, and public
+  commands and snapshots, encrypted authenticated order lookup, and public
   market-data snapshots.
 
 The examples place post-only `LIMIT` orders priced from a live mark, and exit
@@ -157,7 +157,7 @@ order updates to observe a later reject or fill.
 ## REST client
 
 `GodarkRestClient` is an implemented encrypted trading client, not a read-only
-or plaintext-order fallback. Every command listed as encrypted below performs
+or unencrypted order fallback. Every command listed as encrypted below performs
 a fresh one-shot HPKE setup and decrypts the node response in the SDK.
 
 ```rust
@@ -218,8 +218,8 @@ not expose `PlaceOrderOptions`, explicit confirmation selection, or
 | `get_open_interest()` | Public open-interest snapshot |
 | `get_volume()` | Public 24-hour volume snapshot |
 
-Plaintext status and public snapshot reads do not mean order submission is
-plaintext. REST placement, modification, cancellation, leverage update,
+Private Get Order and snapshots are encrypted; public market reads remain plaintext. Order submission is
+encrypted. REST placement, modification, cancellation, leverage update,
 account/open-order/position snapshots, and supported batch commands are HPKE
 encrypted.
 

@@ -138,7 +138,7 @@ integer price or size input; invalid strings are rejected.
 
 ## Current SDK flow
 
-`sdk/UPSTREAM_REF` is `92e087b52f00f9457b73978e6101dff1a270c20a`. Follow this
+`sdk/UPSTREAM_REF` is `83cb22d08f185f3c5d7de3979049c421b4b5e939`. Follow this
 order. Environment **names** (values live in `.env`):
 
 - `GODARK_API_KEY_ID`, `GODARK_API_SECRET`, `GODARK_PASSPHRASE`
@@ -147,9 +147,7 @@ order. Environment **names** (values live in `.env`):
 1. **Install** — `cargo build --release --examples` from a clone or unzipped bundle.
 2. **REST auth** — `GodarkRestClient::connect` calls `POST /api/v1/auth/token`
    with `grant_type=client_credentials` and stores `access_token`.
-3. **WebSocket login** — `GodarkClient::connect` uses that REST access token
-   on the `/ws/v1` `login` frame. The socket does not accept
-   `key_id:secret:passphrase`.
+Key-pair WebSocket login signs `{timestamp}GET/ws/v1` with HMAC-SHA256 and sends `api_key`, passphrase, timestamp, and signature. It does not mint or use a REST access token. REST clients authenticate separately through `POST /api/v1/auth/token`.
 4. **Subscribe** — channels are `orders`, `positions`, `volume`,
    `open_interest`, `funding_rate`. `/ws/v1` has no `trades` or L2 book.
    Call `take_open_orders_snapshot_receiver()` before `connect`. The SDK
