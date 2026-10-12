@@ -780,7 +780,7 @@ impl GodarkRestClient {
             )
             .await?;
         match self.decrypt_rest_node_response(&sealed, &raw)? {
-            proto_bridge::NodeResponseKind::MassQuoteAck(ack) => Ok(ack),
+            proto_bridge::NodeResponseKind::MassQuoteAck { ack, .. } => Ok(ack),
             other => Err(snapshot_rpc_error(other, "mass_quote_ack")),
         }
     }

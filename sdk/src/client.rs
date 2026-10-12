@@ -1475,7 +1475,8 @@ impl GodarkClient {
                                     .get("message_type")
                                     .and_then(|v| v.as_str())
                                     .unwrap_or("");
-                                if command_waiter_message(message_type) {
+                                let normalized_message_type = normalize_message_type(message_type);
+                                if command_waiter_message(&normalized_message_type) {
                                     let mut enriched = val.clone();
                                     if let Some(obj) = enriched.as_object_mut() {
                                         obj.insert(
@@ -1488,7 +1489,7 @@ impl GodarkClient {
                                     let plaintext_corr =
                                         proto_bridge::parse_node_response_with_expected(
                                             &plaintext,
-                                            Some(message_type),
+                                            Some(&normalized_message_type),
                                         )
                                         .ok()
                                         .and_then(|kind| {
@@ -1505,7 +1506,7 @@ impl GodarkClient {
                                         }
                                     }
                                 } else if let Ok(push) =
-                                    decode_decrypted_push(message_type, &plaintext)
+                                    decode_decrypted_push(&normalized_message_type, &plaintext)
                                 {
                                     match push {
                                         DecodedPush::Order(update) => {
@@ -2101,6 +2102,7 @@ fn decrypt_push_plaintext(
         .get("message_type")
         .and_then(|v| v.as_str())
         .ok_or_else(|| GodarkError::Encryption("missing message_type".into()))?;
+    let message_type = normalize_message_type(message_type);
     let fencing_epoch = json_u64(msg, "fencing_epoch").unwrap_or_default();
     let conn_id = json_u64(msg, "conn_id").unwrap_or_else(|| {
         session
@@ -2114,7 +2116,7 @@ fn decrypt_push_plaintext(
     let session_seq = json_u64(msg, "session_seq").unwrap_or_default();
     let aad = proto_bridge::build_response_header_aad(
         &account_bytes,
-        message_type,
+        &message_type,
         ct.len() as u32,
         nonce,
         fencing_epoch,
@@ -2131,6 +2133,8 @@ fn decrypt_push_plaintext(
 }
 
 fn decode_decrypted_push(message_type: &str, plaintext: &[u8]) -> Result<DecodedPush, GodarkError> {
+    let message_type = normalize_message_type(message_type);
+    let message_type = message_type.as_str();
     if message_type.ends_with("ack") {
         return Ok(DecodedPush::Ignored);
     }
@@ -2159,7 +2163,30 @@ fn decode_decrypted_push(message_type: &str, plaintext: &[u8]) -> Result<Decoded
 }
 
 fn command_waiter_message(message_type: &str) -> bool {
-    message_type == "get_order" || message_type.ends_with("ack")
+    let normalized = normalize_message_type(message_type);
+    normalized == "get_order" || normalized.ends_with("_ack") || normalized == "ack"
+}
+
+/// Canonicalize docs-wire aliases before rebuilding response AAD or routing
+/// command replies. The current edge emits snake_case, but older docs-wire
+/// adapters emitted `MassQuoteAck` / `MASS_QUOTE_ACK`.
+fn normalize_message_type(message_type: &str) -> String {
+    let compact: String = message_type
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    match compact.as_str() {
+        "massquoteack" => "mass_quote_ack".into(),
+        "batchcancelack" => "batch_cancel_ack".into(),
+        "batchmodifyack" => "batch_modify_ack".into(),
+        "cancelallack" => "cancel_all_ack".into(),
+        "closeallack" => "close_all_ack".into(),
+        "reverseack" => "reverse_ack".into(),
+        "tpslack" => "tpsl_ack".into(),
+        "getorder" => "get_order".into(),
+        _ => message_type.trim().replace('-', "_").to_ascii_lowercase(),
+    }
 }
 
 /// Resolve a command waiter by wire or plaintext correlation.
@@ -3222,5 +3249,38 @@ mod tests {
         assert_eq!(waiters.len(), 2);
         assert!(take_encrypted_ack_waiter(&mut waiters, [Some(2), None]).is_some());
         assert!(waiters.contains_key(&1));
+    }
+
+    #[test]
+    fn command_ack_classification_normalizes_documented_aliases() {
+        for message_type in [
+            "mass_quote_ack",
+            "MassQuoteAck",
+            "MASS_QUOTE_ACK",
+            "batch-cancel-ack",
+            "ACK",
+            "GetOrder",
+        ] {
+            assert!(
+                command_waiter_message(message_type),
+                "{message_type} must route to a command waiter"
+            );
+        }
+        assert!(!command_waiter_message("order_update"));
+        assert_eq!(normalize_message_type("MassQuoteAck"), "mass_quote_ack");
+        assert_eq!(normalize_message_type("MASS_QUOTE_ACK"), "mass_quote_ack");
+
+        // Protobuf body correlations are canonically LE. Envelope correlations
+        // are already parsed from their canonical BE representation before
+        // reaching waiter matching; do not guess both byte orders here.
+        let correlation = 0x0011_2233_4455_6677_8899_aabb_ccdd_eeff_u128;
+        assert_eq!(
+            corr_bytes_to_u128(&correlation.to_le_bytes()),
+            Some(correlation)
+        );
+        assert_ne!(
+            corr_bytes_to_u128(&correlation.to_be_bytes()),
+            Some(correlation)
+        );
     }
 }

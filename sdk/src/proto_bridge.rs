@@ -715,7 +715,11 @@ fn decode_node_response_variant(
         }
         "mass_quote_ack" => {
             let a = sequencer::MassQuoteAck::decode(payload)?;
-            Ok(NodeResponseKind::MassQuoteAck(mass_quote_ack_from_proto(a)))
+            let correlation_id = a.correlation_id.clone();
+            Ok(NodeResponseKind::MassQuoteAck {
+                correlation_id,
+                ack: mass_quote_ack_from_proto(a),
+            })
         }
         "batch_cancel_ack" => {
             let a = sequencer::BatchCancelAck::decode(payload)?;
@@ -857,7 +861,10 @@ pub enum NodeResponseKind {
     OpenOrdersSnapshot(OpenOrdersSnapshot),
     PositionsSnapshot(PositionsSnapshot),
     AccountMarginUpdate(AccountMarginUpdate),
-    MassQuoteAck(crate::types::MassQuoteAck),
+    MassQuoteAck {
+        correlation_id: Vec<u8>,
+        ack: crate::types::MassQuoteAck,
+    },
     BatchCancelAck(crate::types::BatchCancelAck),
     BatchModifyAck(crate::types::BatchModifyAck),
     CountAck(CountAck),
@@ -872,9 +879,9 @@ pub enum NodeResponseKind {
 impl NodeResponseKind {
     pub(crate) fn body_correlation_id(&self) -> Option<&[u8]> {
         match self {
-            Self::Ack { correlation_id, .. } | Self::GetOrder { correlation_id, .. } => {
-                Some(correlation_id)
-            }
+            Self::Ack { correlation_id, .. }
+            | Self::MassQuoteAck { correlation_id, .. }
+            | Self::GetOrder { correlation_id, .. } => Some(correlation_id),
             _ => None,
         }
     }
@@ -890,7 +897,7 @@ pub fn parse_node_response_with_expected(
     expected: Option<&str>,
 ) -> Result<NodeResponseKind, GodarkError> {
     let expected = expected.map(|s| {
-        let s = s.replace('-', "_");
+        let s = s.trim().replace('-', "_").to_ascii_lowercase();
         if s == "account_margin" || s == "account_update" {
             "account_margin_update".to_string()
         } else {
@@ -2225,7 +2232,7 @@ mod tests {
         let ack = sequencer::MassQuoteAck {
             node_id: 1,
             sequence: 99,
-            correlation_id: vec![],
+            correlation_id: u128::from_be_bytes(TEST_CORR).to_le_bytes().to_vec(),
             error_code: None,
             reject_text: None,
             results: vec![
@@ -2270,6 +2277,34 @@ mod tests {
         // Relaxed taker leg surfaces its fill count.
         assert_eq!(parsed.results[2].status, "filled");
         assert_eq!(parsed.results[2].fill_count, 3);
+    }
+
+    #[test]
+    fn raw_mass_quote_ack_preserves_canonical_le_body_correlation() {
+        let correlation_id = u128::from_be_bytes(TEST_CORR).to_le_bytes().to_vec();
+        let ack = sequencer::MassQuoteAck {
+            node_id: 1,
+            sequence: 7,
+            correlation_id: correlation_id.clone(),
+            error_code: None,
+            reject_text: None,
+            results: vec![sequencer::MassQuoteLegResult {
+                leg_index: 0,
+                cancelled_order_id: 0,
+                new_order_id: 42,
+                status: sequencer::MassQuoteLegStatus::Open as i32,
+                error_code: None,
+                fill_count: 0,
+            }],
+        };
+        let parsed =
+            parse_node_response_with_expected(&ack.encode_to_vec(), Some("MASS_QUOTE_ACK"))
+                .expect("raw mass quote ack");
+        assert_eq!(
+            parsed.body_correlation_id(),
+            Some(correlation_id.as_slice())
+        );
+        assert!(matches!(parsed, NodeResponseKind::MassQuoteAck { .. }));
     }
 
     #[test]
