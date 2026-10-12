@@ -86,7 +86,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     live_mark::wait_before_cancel().await;
     live_mark::refresh_rest(&mut client).await?;
-    let cancel = client.cancel_order(&ack.order_id, live_mark::SYMBOL).await?;
+    let cancel = client
+        .cancel_order(&ack.order_id, live_mark::SYMBOL)
+        .await?;
     if !cancel.success {
         return Err(format!("cancel rejected: {:?}", cancel.error.or(cancel.error_code)).into());
     }

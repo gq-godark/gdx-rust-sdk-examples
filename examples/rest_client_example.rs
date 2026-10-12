@@ -20,15 +20,18 @@ mod dotenv;
 async fn main() -> Result<(), GodarkError> {
     dotenv::load_dotenv();
 
-    let api_key_id = dotenv::env_first(&["GODARK_API_KEY_ID", "GDX_API_KEY_ID"]).ok_or_else(|| {
-        GodarkError::Config("Set GODARK_API_KEY_ID in your environment or .env file".into())
-    })?;
-    let api_secret = dotenv::env_first(&["GODARK_API_SECRET", "GDX_API_SECRET"]).ok_or_else(|| {
-        GodarkError::Config("Set GODARK_API_SECRET in your environment or .env file".into())
-    })?;
-    let passphrase = dotenv::env_first(&["GODARK_PASSPHRASE", "GDX_PASSPHRASE"]).ok_or_else(|| {
-        GodarkError::Config("Set GODARK_PASSPHRASE in your environment or .env file".into())
-    })?;
+    let api_key_id =
+        dotenv::env_first(&["GODARK_API_KEY_ID", "GDX_API_KEY_ID"]).ok_or_else(|| {
+            GodarkError::Config("Set GODARK_API_KEY_ID in your environment or .env file".into())
+        })?;
+    let api_secret =
+        dotenv::env_first(&["GODARK_API_SECRET", "GDX_API_SECRET"]).ok_or_else(|| {
+            GodarkError::Config("Set GODARK_API_SECRET in your environment or .env file".into())
+        })?;
+    let passphrase =
+        dotenv::env_first(&["GODARK_PASSPHRASE", "GDX_PASSPHRASE"]).ok_or_else(|| {
+            GodarkError::Config("Set GODARK_PASSPHRASE in your environment or .env file".into())
+        })?;
 
     let account = dotenv::env_first(&["GODARK_ACCOUNT", "GDX_ACCOUNT"]).ok_or_else(|| {
         GodarkError::Config(

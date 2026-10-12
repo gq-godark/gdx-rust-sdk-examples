@@ -15,9 +15,7 @@
 //!   GODARK_PASSPHRASE=...
 //!   # GODARK_EDGE_URL=...   (optional; default Environment::Testnet)
 
-use godark::{
-    Confirmation, Environment, GodarkClient, GodarkError, OrderType, Side, TimeInForce,
-};
+use godark::{Confirmation, Environment, GodarkClient, GodarkError, OrderType, Side, TimeInForce};
 
 #[path = "dotenv.rs"]
 mod dotenv;
@@ -131,10 +129,7 @@ async fn main() -> Result<(), GodarkError> {
             ack
         }
         Ok(ack) => {
-            eprintln!(
-                "Place failed: {:?}",
-                ack.error.or(ack.error_code)
-            );
+            eprintln!("Place failed: {:?}", ack.error.or(ack.error_code));
             client.disconnect().await;
             rest.disconnect().await?;
             return Err(GodarkError::Config("place rejected".into()));
@@ -151,10 +146,7 @@ async fn main() -> Result<(), GodarkError> {
     let cancel = match client.cancel_order(&ack.order_id, SYMBOL).await {
         Ok(cancel) if cancel.success => cancel,
         Ok(cancel) => {
-            eprintln!(
-                "cancel rejected: {:?}",
-                cancel.error.or(cancel.error_code)
-            );
+            eprintln!("cancel rejected: {:?}", cancel.error.or(cancel.error_code));
             client.disconnect().await;
             let _ = rest.disconnect().await;
             return Err(GodarkError::Config("cancel rejected".into()));

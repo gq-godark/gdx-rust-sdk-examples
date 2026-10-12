@@ -19,8 +19,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use godark::{
-    Confirmation, Environment, GodarkClient, MassQuoteLegInput, OrderType, Side,
-    TimeInForce, TransportConfig,
+    Confirmation, Environment, GodarkClient, MassQuoteLegInput, OrderType, Side, TimeInForce,
+    TransportConfig,
 };
 
 #[path = "dotenv.rs"]
@@ -444,7 +444,6 @@ async fn main() {
         std::process::exit(1);
     }
 
-
     // Drain any sequencer pushes that arrived during the session.
     let mut snap_count = 0usize;
     while let Ok(snap) = positions_snapshot_rx.try_recv() {
@@ -565,9 +564,7 @@ async fn abort_orders(
     if let Err(e) = live_mark::flatten_small_positions(rest, mark).await {
         eprintln!("{e}");
     }
-    if let Err(e) =
-        live_mark::assert_no_new_orders_or_positions(rest, before_ids, ours).await
-    {
+    if let Err(e) = live_mark::assert_no_new_orders_or_positions(rest, before_ids, ours).await {
         eprintln!("{e}");
     }
     client.disconnect().await;
@@ -580,10 +577,7 @@ async fn cancel_ours(client: &godark::GodarkClient, ids: &[String]) -> Result<()
         match client.cancel_order(id, SYMBOL).await {
             Ok(ca) if ca.success => println!("  cancel order_id={}", ca.order_id),
             Ok(ca) => {
-                let msg = format!(
-                    "cancel {id} rejected: {:?}",
-                    ca.error.or(ca.error_code)
-                );
+                let msg = format!("cancel {id} rejected: {:?}", ca.error.or(ca.error_code));
                 eprintln!("{msg}");
                 err = Some(msg);
             }
