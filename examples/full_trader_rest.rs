@@ -21,10 +21,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut client = live_mark::connect_rest().await?;
     let account_id = client.account().ok_or("account missing after connect")?;
-    println!(
-        "identity: account={account_id} scope={:?}",
-        client.token_scope()
-    );
+    println!("identity: account={account_id}");
 
     live_mark::cancel_sample_leftovers(&mut client).await?;
     let before_ids = live_mark::open_order_ids(&mut client).await?;

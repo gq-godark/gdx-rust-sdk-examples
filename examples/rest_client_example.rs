@@ -7,8 +7,9 @@
 //! ```
 //!
 //! Environment:
-//!   GODARK_API_KEY_ID, GODARK_API_SECRET, GODARK_PASSPHRASE
+//!   GODARK_API_KEY_ID, GODARK_API_SECRET, GODARK_PASSPHRASE, GODARK_ACCOUNT
 //!   GODARK_REST_URL (optional; default https://api.godark-dex.com)
+//!   Local stack account: 4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM
 
 use godark::{GodarkError, GodarkRestClient};
 
@@ -29,10 +30,16 @@ async fn main() -> Result<(), GodarkError> {
         GodarkError::Config("Set GODARK_PASSPHRASE in your environment or .env file".into())
     })?;
 
+    let account = dotenv::env_first(&["GODARK_ACCOUNT", "GDX_ACCOUNT"]).ok_or_else(|| {
+        GodarkError::Config(
+            "Set GODARK_ACCOUNT (local stack: 4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM)".into(),
+        )
+    })?;
     let mut builder = GodarkRestClient::builder()
         .api_key_id(api_key_id)
         .api_secret(api_secret)
-        .passphrase(passphrase);
+        .passphrase(passphrase)
+        .account(account);
     if let Some(rest) = dotenv::env_first(&[
         "GODARK_REST_URL",
         "GDX_REST_URL",
@@ -43,7 +50,7 @@ async fn main() -> Result<(), GodarkError> {
     }
     let mut client = builder.build()?;
 
-    println!("connecting (REST auth/token)...");
+    println!("connecting (HMAC-signed REST)...");
     client.connect().await?;
 
     let positions = client.get_positions().await?;

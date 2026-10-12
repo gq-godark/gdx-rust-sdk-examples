@@ -1,6 +1,10 @@
 //! REST trading client for the GoDark DEX.
 //!
-//! 1. `POST /api/v1/auth/token` (RFC 6749 client credentials).
+//! 1. Protected requests are HMAC-SHA256 signed (`API-Key`, `API-Passphrase`,
+//!    `API-Timestamp`, `API-Signature`). The edge resolves the account from the
+//!    key and does not mint a JWT. Callers set the account with `.account()`
+//!    or `GODARK_ACCOUNT` / `GDX_ACCOUNT`. Local stack account:
+//!    `4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`.
 //! 2. Encrypted orders: one-shot HPKE per request (`encapped_key` + `request_id`,
 //!    `OrderHeader.conn_id = 0`) matching gdx-edge / gdx-sequencer.
 //! 3. Private Get Order is an encrypted `get_order` on `POST /api/v1/orders`.
@@ -21,7 +25,7 @@ use crate::hpke::{self, parse_pinned_static_public_key};
 use crate::order_error_code::{make_order_error_from_code, make_order_error_from_json};
 use crate::order_recovery;
 use crate::proto_bridge;
-use crate::rest_transport::RestTransport;
+use crate::rest_transport::{RestSigner, RestTransport};
 use crate::session::CryptoSession;
 use crate::types::{
     AccountId, AccountMarginUpdate, LeverageSettings, MeProfile, OpenOrdersSnapshot, OrderAck,
@@ -254,7 +258,8 @@ impl GodarkRestClientBuilder {
         self
     }
 
-    /// Fallback account when the edge auth response omits `account` (e.g. localnet).
+    /// Account the edge binds to this API key. REST does not return it.
+    /// Local stack: `4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`.
     pub fn account(mut self, id: impl Into<String>) -> Self {
         self.account_input = Some(id.into());
         self
@@ -344,21 +349,23 @@ impl GodarkRestClientBuilder {
         let hpke_static_public_key_hex =
             resolve_rest_hpke_pin(self.hpke_static_public_key_hex, environment);
 
+        let signer = match (api_key_id, api_secret, passphrase) {
+            (Some(id), Some(secret), Some(pp)) => Some(RestSigner::new(id, &secret, pp)),
+            _ => None,
+        };
+        let _ = legacy_auth_token;
+
         Ok(GodarkRestClient {
             http: RestTransport::new(base_url.clone()),
             rest_base_url: base_url,
             next_request_id: AtomicU64::new(1),
             hpke_static_public_key_hex,
-            api_key_id,
-            api_secret,
-            passphrase,
-            legacy_auth_token,
             symbol_map: self.symbol_map,
             explicit_symbol_map: self.explicit_symbol_map,
             instrument_decimals: crate::instruments::offline_instrument_decimals(),
-            bearer: None,
+            signer,
+            connected: false,
             account,
-            token_scope: None,
         })
     }
 }
@@ -375,16 +382,12 @@ pub struct GodarkRestClient {
     rest_base_url: String,
     next_request_id: AtomicU64,
     hpke_static_public_key_hex: Option<String>,
-    api_key_id: Option<String>,
-    api_secret: Option<String>,
-    passphrase: Option<String>,
-    legacy_auth_token: Option<String>,
     symbol_map: HashMap<String, u64>,
     explicit_symbol_map: bool,
     instrument_decimals: HashMap<u64, crate::decimals::InstrumentDecimals>,
-    bearer: Option<String>,
+    signer: Option<RestSigner>,
+    connected: bool,
     account: Option<AccountId>,
-    token_scope: Option<String>,
 }
 
 impl GodarkRestClient {
@@ -394,10 +397,6 @@ impl GodarkRestClient {
 
     pub fn account(&self) -> Option<AccountId> {
         self.account
-    }
-
-    pub fn token_scope(&self) -> Option<&str> {
-        self.token_scope.as_deref()
     }
 
     fn resolve_symbol(&self, symbol: &str) -> Result<u64, GodarkError> {
@@ -421,71 +420,49 @@ impl GodarkRestClient {
             .ok_or_else(|| GodarkError::Session("account missing — set via builder or env".into()))
     }
 
-    fn current_bearer(&self) -> Result<&str, GodarkError> {
-        self.bearer
-            .as_deref()
-            .ok_or_else(|| GodarkError::Session("Not connected — call .connect() first".into()))
+    fn current_signer(&self) -> Result<&RestSigner, GodarkError> {
+        if !self.connected {
+            return Err(GodarkError::Session(
+                "Not connected — call .connect() first".into(),
+            ));
+        }
+        self.signer.as_ref().ok_or_else(|| {
+            GodarkError::Config(
+                "REST requests are HMAC-signed with api_key_id, api_secret, and passphrase".into(),
+            )
+        })
     }
 
-    /// `auth/token` → optional edge instruments fetch. HPKE is one-shot per order.
+    /// Load instruments (unsigned) and require an explicit account.
+    ///
+    /// The edge resolves the account from the API key and does not return it.
+    /// Set `.account()` or `GODARK_ACCOUNT` / `GDX_ACCOUNT` before connect.
+    /// Local stack account: `4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`.
     pub async fn connect(&mut self) -> Result<(), GodarkError> {
+        if self.signer.is_none() {
+            return Err(GodarkError::Config(
+                "REST requests are HMAC-signed with api_key_id, api_secret, and passphrase; legacy api_key cannot sign"
+                    .into(),
+            ));
+        }
+        if self.account.is_none() {
+            return Err(GodarkError::Session(
+                "account is not returned by the edge; set .account() or GODARK_ACCOUNT / GDX_ACCOUNT (local stack: 4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM)"
+                    .into(),
+            ));
+        }
         if !self.explicit_symbol_map {
             let catalog = crate::instruments::load_catalog_from_edge(&self.rest_base_url).await;
             self.symbol_map = catalog.symbol_map;
             self.instrument_decimals = catalog.decimals;
         }
-        let auth_data = if let (Some(id), Some(sec), Some(pp)) =
-            (&self.api_key_id, &self.api_secret, &self.passphrase)
-        {
-            self.http
-                .auth_token_document_body("client_credentials", id, sec, pp)
-                .await?
-        } else if let Some(token) = &self.legacy_auth_token {
-            self.http.auth_token_legacy_token(token).await?
-        } else {
-            return Err(GodarkError::Config("invalid auth credentials".into()));
-        };
-
-        let bearer = auth_data
-            .get("access_token")
-            .or_else(|| auth_data.get("token"))
-            .and_then(|v| v.as_str())
-            .map(String::from)
-            .ok_or_else(|| GodarkError::Authentication("auth/token missing token".into()))?;
-        self.bearer = Some(bearer.clone());
-        self.token_scope = auth_data
-            .get("scope")
-            .and_then(|v| v.as_str())
-            .map(String::from);
-
-        let mut resolved: Option<AccountId> = auth_data
-            .get("account")
-            .and_then(|v| v.as_str())
-            .and_then(|s| s.parse().ok());
-        if resolved.is_none() {
-            resolved = crate::access_token::account_from_access_token_jwt(&bearer);
-        }
-        if resolved.is_none() {
-            resolved = self.account;
-        }
-        self.account = Some(resolved.ok_or_else(|| {
-            GodarkError::Session(
-                "REST auth succeeded but account missing; JWT sub and fallback account both absent"
-                    .into(),
-            )
-        })?);
-
-        // Encrypted REST uses one-shot HPKE per request (no persistent session).
+        self.connected = true;
         Ok(())
     }
 
-    /// Revoke bearer + reset session.
+    /// Drop the local session. There is no token to revoke.
     pub async fn disconnect(&mut self) -> Result<(), GodarkError> {
-        if let Some(b) = self.bearer.clone() {
-            let _ = self.http.revoke_token(&b).await; // best-effort
-        }
-        self.bearer = None;
-        self.token_scope = None;
+        self.connected = false;
         Ok(())
     }
 
@@ -703,8 +680,7 @@ impl GodarkRestClient {
 
     /// Fetch cached per-symbol leverage settings via `GET /api/v1/leverage`.
     pub async fn get_leverage(&self) -> Result<LeverageSettings, GodarkError> {
-        let bearer = self.current_bearer()?.to_string();
-        let data = self.http.get_leverage(&bearer).await?;
+        let data = self.http.get_leverage(self.current_signer()?).await?;
         serde_json::from_value(data)
             .map_err(|e| GodarkError::Connection(format!("parse leverage settings: {e}")))
     }
@@ -910,16 +886,16 @@ impl GodarkRestClient {
         self.decrypt_rest_node_response(&sealed, &raw)
     }
 
-    /// Fetch browser session profile from `GET /api/v1/auth/me`.
+    /// Browser-session profile (`GET /api/v1/auth/me`).
     ///
-    /// Requires a **session** JWT (Dynamic login). API-key tokens from
-    /// `auth/token` are rejected; use [`Self::account()`] after [`Self::connect`]
-    /// instead (parsed from the access JWT `sub` claim).
+    /// That route accepts only a browser session cookie. This client signs
+    /// API-key requests and does not send cookies, so the call is not available.
+    /// Use [`Self::account()`] for the account supplied at connect.
     pub async fn get_me(&mut self) -> Result<MeProfile, GodarkError> {
-        let bearer = self.current_bearer()?.to_string();
-        let data = self.http.get_auth_me(&bearer).await?;
-        serde_json::from_value(data)
-            .map_err(|e| GodarkError::Connection(format!("parse /auth/me: {e}")))
+        let _ = self;
+        Err(GodarkError::Authentication(
+            "/api/v1/auth/me requires a browser session cookie; this SDK does not send one".into(),
+        ))
     }
 
     /// Poll [`Self::get_order`] until status is filled, cancelled, or rejected.
@@ -974,7 +950,7 @@ impl GodarkRestClient {
             route,
             header_leverage,
         } = call;
-        let bearer = self.current_bearer()?.to_string();
+        let signer = self.current_signer()?.clone();
         let uuid = self.current_account()?;
         let pin_hex = self.hpke_static_public_key_hex.as_deref().ok_or_else(|| {
             GodarkError::Config(
@@ -1025,15 +1001,15 @@ impl GodarkRestClient {
         });
 
         let raw = match route {
-            EncryptedRoute::PostOrders => self.http.post_orders_encrypted(&bearer, body).await?,
-            EncryptedRoute::PostPath(path) => self.http.post_encrypted(path, &bearer, body).await?,
+            EncryptedRoute::PostOrders => self.http.post_orders_encrypted(&signer, body).await?,
+            EncryptedRoute::PostPath(path) => self.http.post_encrypted(path, &signer, body).await?,
             EncryptedRoute::DeletePathId(id) => {
                 self.http
-                    .delete_orders_encrypted(&bearer, &id, body)
+                    .delete_orders_encrypted(&signer, &id, body)
                     .await?
             }
             EncryptedRoute::PatchPathId(id) => {
-                self.http.patch_orders_encrypted(&bearer, &id, body).await?
+                self.http.patch_orders_encrypted(&signer, &id, body).await?
             }
         };
         Ok((sealed, raw))

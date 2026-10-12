@@ -96,9 +96,11 @@ Environment names only (values stay in `.env`): `GODARK_API_KEY_ID`,
 `GODARK_API_SECRET`, `GODARK_PASSPHRASE`. Optional: `GODARK_EDGE_URL`,
 `GODARK_REST_URL`, `GDX_HPKE_STATIC_PUBLIC_KEY`, `GODARK_ACCOUNT`.
 
-1. **REST auth.** `GodarkRestClient::connect` posts
-   `POST /api/v1/auth/token` (`client_credentials`) and keeps the
-   `access_token`.
+1. **REST auth.** Each protected request is HMAC-SHA256 signed
+   (`API-Key`, `API-Passphrase`, `API-Timestamp`, `API-Signature`).
+   There is no `POST /api/v1/auth/token`. Set `GODARK_ACCOUNT`
+   (local stack `4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`).
+   `GET /api/v1/time`, `/instruments`, and `/rate-limits` stay unsigned.
 2. **WebSocket login.** `GodarkClient::connect` signs
    `{timestamp}GET/ws/v1` with HMAC-SHA256 and sends `api_key`, passphrase,
    timestamp, and signature. It does not mint or use a REST access token.

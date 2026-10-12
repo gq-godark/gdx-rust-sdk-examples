@@ -49,9 +49,14 @@ Send nonces start at **0** (sequencer `last_recv_nonce` is unset until the first
 request). Wire `version = 2`.
 
 Authenticated identity is a 32-byte [`AccountId`](src/types.rs), encoded as a
-Solana-style base58 string in JSON and as raw bytes in protobuf. The edge
-normally returns `account` during authentication (and in JWT `sub`). Local
-static-key setups can provide `.account(...)` or `GODARK_ACCOUNT`.
+Solana-style base58 string in JSON and as raw bytes in protobuf. WebSocket
+login returns `account`. REST does not: the edge resolves it from the API key,
+so set `.account(...)` or `GODARK_ACCOUNT`. The local-stack account is
+`4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`.
+
+Key-triple WebSocket login signs `GET /ws/v1` (HMAC-SHA256, empty body) and
+sends `api_key`, `passphrase`, `timestamp`, and `signature`. It does not mint
+an access token. Legacy `api_key` is still sent as the login token.
 
 Pin the sequencer static public key (64 hex):
 
@@ -89,10 +94,31 @@ from mark in basis points; `None` → venue limit).
 
 ## REST
 
-`POST /api/v1/auth/token`, then encrypted `POST/PATCH/DELETE /api/v1/orders`
-with JSON `{ header, encrypted_body, encapped_key, request_id }`. Each call is
-a fresh HPKE setup (`info = gdx-hpke/v1/rest\0 ‖ account ‖ request_id_be`,
-`conn_id = 0`).
+Protected requests are HMAC-SHA256 signed. There is no `POST /api/v1/auth/token`
+and no `Authorization: Bearer` header.
+
+| Header | Value |
+|---|---|
+| `API-Key` | `gdk_` + 32 hex digits |
+| `API-Passphrase` | the key's passphrase |
+| `API-Timestamp` | Unix milliseconds |
+| `API-Signature` | base64 HMAC-SHA256 |
+
+The HMAC key is the raw 32-byte SHA-256 of the API secret (UTF-8), not the hex
+of that digest. The signed bytes are the decimal timestamp, the HTTP method,
+the full path including the query string, then the raw body. An empty body
+contributes no bytes. The edge allows 5 seconds of clock skew. Sign the path
+the client requests (`/api/v1/orders`), not a stripped suffix.
+
+`GET /api/v1/time`, `GET /api/v1/instruments`, and `GET /api/v1/rate-limits`
+stay unsigned. `/api/v1/auth/me` is a browser-session route; this SDK does not
+call it.
+
+Encrypted orders are `POST/PATCH/DELETE /api/v1/orders` with JSON
+`{ header, encrypted_body, encapped_key, request_id }`. Each call is a fresh
+HPKE setup (`info = gdx-hpke/v1/rest\0 ‖ account ‖ request_id_be`,
+`conn_id = 0`). Set the account before `connect` (local stack:
+`4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`).
 
 Live snapshot reads (same envelope, `request_type` snake_case in the header):
 

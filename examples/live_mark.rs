@@ -67,24 +67,38 @@ pub fn rest_from_env() -> Result<GodarkRestClient, GodarkError> {
     ]) {
         builder = builder.rest_base_url(url);
     }
+    let rest_hint = crate::dotenv::env_first(&[
+        "GODARK_REST_URL",
+        "GDX_REST_URL",
+        "GODARK_EDGE_URL",
+        "GDX_EDGE_URL",
+    ]);
+    let local = rest_hint.as_deref().is_some_and(|url| {
+        let url = url.to_ascii_lowercase();
+        url.contains("127.0.0.1") || url.contains("localhost")
+    });
     if let Some(account) = crate::dotenv::env_first(&["GODARK_ACCOUNT", "GDX_ACCOUNT"]) {
         builder = builder.account(account);
+    } else if local {
+        builder = builder.account("4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM");
     }
-    if let Some(legacy) = crate::dotenv::env_first(&["GODARK_API_KEY", "GDX_API_KEY"]) {
-        builder = builder.api_key(legacy);
-    } else {
-        let api_key_id = crate::dotenv::env_first(&["GODARK_API_KEY_ID", "GDX_API_KEY_ID"])
-            .ok_or_else(|| GodarkError::Config("Set GODARK_API_KEY_ID or GDX_API_KEY_ID".into()))?;
-        let api_secret = crate::dotenv::env_first(&["GODARK_API_SECRET", "GDX_API_SECRET"])
-            .ok_or_else(|| GodarkError::Config("Set GODARK_API_SECRET or GDX_API_SECRET".into()))?;
-        let passphrase = crate::dotenv::env_first(&["GODARK_PASSPHRASE", "GDX_PASSPHRASE"])
-            .ok_or_else(|| GodarkError::Config("Set GODARK_PASSPHRASE or GDX_PASSPHRASE".into()))?;
-        builder = builder
-            .api_key_id(api_key_id)
-            .api_secret(api_secret)
-            .passphrase(passphrase);
+    if crate::dotenv::env_first(&["GODARK_API_KEY", "GDX_API_KEY"]).is_some() {
+        return Err(GodarkError::Config(
+            "legacy GODARK_API_KEY cannot sign REST; set GODARK_API_KEY_ID, GODARK_API_SECRET, and GODARK_PASSPHRASE"
+                .into(),
+        ));
     }
-    builder.build()
+    let api_key_id = crate::dotenv::env_first(&["GODARK_API_KEY_ID", "GDX_API_KEY_ID"])
+        .ok_or_else(|| GodarkError::Config("Set GODARK_API_KEY_ID or GDX_API_KEY_ID".into()))?;
+    let api_secret = crate::dotenv::env_first(&["GODARK_API_SECRET", "GDX_API_SECRET"])
+        .ok_or_else(|| GodarkError::Config("Set GODARK_API_SECRET or GDX_API_SECRET".into()))?;
+    let passphrase = crate::dotenv::env_first(&["GODARK_PASSPHRASE", "GDX_PASSPHRASE"])
+        .ok_or_else(|| GodarkError::Config("Set GODARK_PASSPHRASE or GDX_PASSPHRASE".into()))?;
+    builder
+        .api_key_id(api_key_id)
+        .api_secret(api_secret)
+        .passphrase(passphrase)
+        .build()
 }
 
 pub async fn connect_rest() -> Result<GodarkRestClient, GodarkError> {
@@ -93,7 +107,7 @@ pub async fn connect_rest() -> Result<GodarkRestClient, GodarkError> {
     Ok(client)
 }
 
-/// Mint a new access token on an existing client. Does not revoke the old one.
+/// Re-run `connect` (instrument refresh). There is no access token to mint.
 pub async fn refresh_rest(rest: &mut GodarkRestClient) -> Result<(), String> {
     rest.connect().await.map_err(|e| format!("refresh auth: {e}"))
 }

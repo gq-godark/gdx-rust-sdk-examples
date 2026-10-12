@@ -3,7 +3,7 @@
 The bundled `godark` crate provides two client surfaces:
 
 - `GodarkClient`: persistent HPKE-encrypted WebSocket trading and push streams.
-- `GodarkRestClient`: bearer authentication, one-shot HPKE-encrypted REST
+- `GodarkRestClient`: HMAC-signed REST, one-shot HPKE-encrypted REST
   commands and snapshots, encrypted authenticated order lookup, and public
   market-data snapshots.
 
@@ -18,12 +18,14 @@ The canonical trading identity is `AccountId`, a 32-byte value displayed and
 serialized as a Solana-style base58 string.
 
 - After either client connects, use `client.account()`.
-- Use builder `.account(...)` or `GODARK_ACCOUNT` only as a local/static-key
-  fallback when authentication does not supply the account.
+- REST does not receive the account from the edge. Set `.account(...)` or
+  `GODARK_ACCOUNT` before `connect`. Local stack:
+  `4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`. WebSocket login prefers the
+  account in the login reply, then this value.
 - `GodarkRestClient::get_account()` returns an encrypted account-margin
   snapshot; it is not the identity accessor.
-- `GodarkRestClient::get_me()` is a browser-session profile endpoint. API-key
-  access tokens are normally rejected there; use `account()` instead.
+- `GodarkRestClient::get_me()` is not available. `/api/v1/auth/me` requires a
+  browser session cookie, and this SDK does not send one. Use `account()`.
 
 The Rust API has no UUID-named identity alias. Protocol fields that retain
 settlement-specific legacy names are unchanged.
@@ -61,9 +63,9 @@ client.connect().await?;
 println!("account={}", client.account().expect("account after connect"));
 ```
 
-`connect()` sends the REST `access_token` (`POST /api/v1/auth/token`,
-`client_credentials`) as the `/ws/v1` login. It does not send
-`key_id:secret:passphrase`.
+`connect()` signs `GET /ws/v1` with HMAC-SHA256 (empty body) and sends
+`api_key`, passphrase, timestamp, and signature. It does not mint a REST
+access token and does not send `key_id:secret:passphrase`.
 
 Channels: `orders`, `positions`, `volume`, `open_interest`, `funding_rate`.
 No `trades` or L2 channel on `/ws/v1`. Take
@@ -131,6 +133,7 @@ let mut client = GodarkRestClient::builder()
     .api_key_id(std::env::var("GODARK_API_KEY_ID")?)
     .api_secret(std::env::var("GODARK_API_SECRET")?)
     .passphrase(std::env::var("GODARK_PASSPHRASE")?)
+    .account(std::env::var("GODARK_ACCOUNT")?)
     .build()?;
 
 client.connect().await?;
@@ -140,11 +143,11 @@ let account_margin = client.get_account().await?;
 
 Authentication and identity:
 
-- `connect()`, `disconnect()`
-- `account()` — canonical authenticated account
-- `token_scope()`
-- `get_me()` — browser-session profile endpoint, generally unavailable to
-  API-key tokens
+- `connect()`, `disconnect()` — `connect` loads instruments and requires an
+  explicit account. It does not call `/auth/token`. `disconnect` drops the
+  local session; there is no token to revoke.
+- `account()` — account supplied to the builder or `GODARK_ACCOUNT`
+- `get_me()` — returns an error. Browser session cookies are not implemented.
 
 Encrypted REST methods:
 

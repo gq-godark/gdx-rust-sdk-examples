@@ -145,9 +145,14 @@ order. Environment **names** (values live in `.env`):
 - optional: `GODARK_EDGE_URL`, `GODARK_REST_URL`, `GDX_HPKE_STATIC_PUBLIC_KEY`, `GODARK_ACCOUNT`
 
 1. **Install** — `cargo build --release --examples` from a clone or unzipped bundle.
-2. **REST auth** — `GodarkRestClient::connect` calls `POST /api/v1/auth/token`
-   with `grant_type=client_credentials` and stores `access_token`.
-Key-pair WebSocket login signs `{timestamp}GET/ws/v1` with HMAC-SHA256 and sends `api_key`, passphrase, timestamp, and signature. It does not mint or use a REST access token. REST clients authenticate separately through `POST /api/v1/auth/token`.
+2. **REST auth** — each protected request is HMAC-SHA256 signed
+   (`API-Key`, `API-Passphrase`, `API-Timestamp`, `API-Signature`). There is
+   no `POST /api/v1/auth/token`. The edge does not return the account; set
+   `GODARK_ACCOUNT` (local stack `4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`).
+   `GET /api/v1/time`, `/instruments`, and `/rate-limits` stay unsigned.
+3. **WebSocket login** — key-pair login signs `{timestamp}GET/ws/v1` with
+   HMAC-SHA256 and sends `api_key`, passphrase, timestamp, and signature.
+   It does not mint a REST access token.
 4. **Subscribe** — channels are `orders`, `positions`, `volume`,
    `open_interest`, `funding_rate`. `/ws/v1` has no `trades` or L2 book.
    Call `take_open_orders_snapshot_receiver()` before `connect`. The SDK

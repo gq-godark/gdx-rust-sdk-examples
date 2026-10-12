@@ -1749,35 +1749,17 @@ fn timestamp_ns() -> u64 {
         .as_nanos() as u64
 }
 
-/// Mint a REST access token for key-triple auth, or return the legacy `api_key`.
+/// Legacy opaque `api_key` sent as the WebSocket login token.
+///
+/// Key-triple clients do not use this path: they sign `GET /ws/v1` and send
+/// the API key, passphrase, timestamp, and signature.
 async fn resolve_ws_login_token(config: &GodarkConfig) -> Result<String, GodarkError> {
-    match (
-        config.api_key_id.as_deref(),
-        config.api_secret.as_deref(),
-        config.passphrase.as_deref(),
-    ) {
-        (Some(id), Some(secret), Some(pp)) => {
-            let rest = crate::rest_client::resolve_rest_base_url(Some(config.base_url.clone()));
-            let http = crate::rest_transport::RestTransport::new(rest);
-            let data = http
-                .auth_token_document_body("client_credentials", id, secret, pp)
-                .await?;
-            data.get("access_token")
-                .and_then(|v| v.as_str())
-                .map(str::to_string)
-                .ok_or_else(|| {
-                    GodarkError::Authentication("auth/token missing access_token".into())
-                })
-        }
-        _ => {
-            if config.auth_token.is_empty() {
-                return Err(GodarkError::Config(
-                    "missing WebSocket login credentials".into(),
-                ));
-            }
-            Ok(config.auth_token.clone())
-        }
+    if config.auth_token.is_empty() {
+        return Err(GodarkError::Config(
+            "missing WebSocket login credentials".into(),
+        ));
     }
+    Ok(config.auth_token.clone())
 }
 
 async fn establish_transport_connection(

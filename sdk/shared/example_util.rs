@@ -1,4 +1,4 @@
-//! Shared env helpers for in-repo examples (edge URL, HPKE pin, JWT login).
+//! Shared env helpers for in-repo examples (edge URL, HPKE pin, API key).
 
 use std::env;
 use std::time::Duration;
@@ -57,6 +57,11 @@ pub fn hpke_pin() -> Option<String> {
     ])
 }
 
+fn is_local_edge(edge: &str) -> bool {
+    let host = edge.to_ascii_lowercase();
+    host.contains("127.0.0.1") || host.contains("localhost")
+}
+
 pub fn rest_base_from_edge(edge_ws: &str) -> String {
     let u = edge_ws.trim_end_matches('/');
     if let Some(rest) = u.strip_prefix("wss://") {
@@ -68,42 +73,8 @@ pub fn rest_base_from_edge(edge_ws: &str) -> String {
     }
 }
 
-#[allow(dead_code)]
-pub async fn issue_ws_token(
-    edge_url: &str,
-    api_key_id: &str,
-    api_secret: &str,
-    passphrase: &str,
-) -> Result<String, GodarkError> {
-    let rest_url = rest_base_from_edge(edge_url);
-    let response = reqwest::Client::new()
-        .post(format!("{rest_url}/api/v1/auth/token"))
-        .json(&serde_json::json!({
-            "grant_type": "client_credentials",
-            "client_id": api_key_id,
-            "client_secret": api_secret,
-            "passphrase": passphrase,
-        }))
-        .send()
-        .await
-        .map_err(|e| GodarkError::Authentication(format!("auth/token request failed: {e}")))?;
-    let status = response.status();
-    let body: serde_json::Value = response
-        .json()
-        .await
-        .map_err(|e| GodarkError::Authentication(format!("invalid auth/token response: {e}")))?;
-    let data = body.get("data").unwrap_or(&body);
-    data.get("access_token")
-        .or_else(|| data.get("token"))
-        .and_then(serde_json::Value::as_str)
-        .filter(|token| !token.is_empty())
-        .map(ToOwned::to_owned)
-        .ok_or_else(|| {
-            GodarkError::Authentication(format!(
-                "auth/token returned {status} without access_token"
-            ))
-        })
-}
+/// Local-stack account. The edge binds it to the API key and does not return it.
+pub const LOCAL_STACK_ACCOUNT: &str = "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM";
 
 /// Human decimal price string for examples (override with `GODARK_E2E_PRICE`).
 #[allow(dead_code)]
@@ -157,8 +128,10 @@ pub async fn local_trading_config(transport: TransportConfig) -> Result<GodarkCo
     let api_secret = env_first("GODARK_API_SECRET", "GDX_API_SECRET");
     let passphrase = env_first("GODARK_PASSPHRASE", "GDX_PASSPHRASE");
     if let (Some(id), Some(sec), Some(pass)) = (api_key_id, api_secret, passphrase) {
-        // WS login takes `key_id:secret:passphrase`. Do not send a REST JWT —
-        // `/auth/token` succeeds but the trading socket rejects that bearer.
+        // WebSocket login signs GET /ws/v1. The secret is not placed on the socket.
+        if env_first_many(&["GODARK_ACCOUNT", "GDX_ACCOUNT"]).is_none() && is_local_edge(&edge) {
+            builder = builder.account(LOCAL_STACK_ACCOUNT);
+        }
         return builder
             .api_key_id(id)
             .api_secret(sec)

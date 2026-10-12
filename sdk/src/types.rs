@@ -10,9 +10,11 @@ use crate::enums::{CancelReason, OrderStatus, OrderType, OrderUpdateType, Side, 
 
 /// GoDark L2 account identifier (32 bytes, displayed as a Solana-style base58 address).
 ///
-/// The authenticated edge returns this value in the `account` field and in the
-/// access JWT `sub` claim. It is also bound into every HPKE info string and
-/// encrypted command body.
+/// WebSocket login returns this value in the `account` field. REST does not:
+/// the edge resolves the account from the API key, so REST callers set it with
+/// `.account()` or `GODARK_ACCOUNT`. It is bound into every HPKE info string and
+/// encrypted command body. The local-stack account is
+/// `4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct AccountId([u8; 32]);
 

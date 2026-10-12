@@ -5,7 +5,7 @@ the exact commit recorded in `sdk/UPSTREAM_REF`. The distribution supports two
 client surfaces:
 
 - `GodarkClient`: persistent HPKE-encrypted WebSocket trading and push streams.
-- `GodarkRestClient`: bearer authentication, one-shot HPKE-encrypted REST
+- `GodarkRestClient`: HMAC-signed REST, one-shot HPKE-encrypted REST
   commands and snapshots, encrypted authenticated order lookup, and public
   market-data snapshots.
 
@@ -21,13 +21,15 @@ serialized as a Solana-style base58 string.
 
 - After either client connects, use `client.account()` to read the authenticated
   identity.
-- Use builder `.account(...)` or `GODARK_ACCOUNT` only as a fallback when a
-  local/static-key authentication response and JWT both omit the account.
+- REST does not receive the account from the edge. Set builder `.account(...)`
+  or `GODARK_ACCOUNT` before `connect`. Local stack:
+  `4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`. WebSocket login still prefers
+  the account in the login reply, then this value.
 - `GodarkRestClient::get_account()` is not an identity accessor. It performs an
   encrypted account-margin snapshot request and returns `AccountMarginUpdate`.
-- `GodarkRestClient::get_me()` calls the browser-session `/api/v1/auth/me`
-  endpoint. API-key access tokens are normally rejected there; use
-  `client.account()` for API-key identity.
+- `GodarkRestClient::get_me()` is not available. `/api/v1/auth/me` requires a
+  browser session cookie, and this SDK does not send one. Use
+  `client.account()` for the account you set at connect.
 
 The Rust public API does not expose a UUID-named identity compatibility alias,
 so examples should not introduce one. Protocol fields that still have
@@ -168,6 +170,7 @@ let mut client = GodarkRestClient::builder()
     .api_key_id(std::env::var("GODARK_API_KEY_ID")?)
     .api_secret(std::env::var("GODARK_API_SECRET")?)
     .passphrase(std::env::var("GODARK_PASSPHRASE")?)
+    .account(std::env::var("GODARK_ACCOUNT")?)
     .build()?;
 
 client.connect().await?;
@@ -179,11 +182,10 @@ let account_margin = client.get_account().await?;
 
 | Method | Behavior |
 |---|---|
-| `connect()` | Obtains a bearer token, resolves canonical account, and loads instruments |
-| `disconnect()` | Best-effort token revocation and local session reset |
-| `account()` | Canonical authenticated account |
-| `token_scope()` | Scope returned by token authentication |
-| `get_me()` | Browser-session profile endpoint; generally not usable with API-key tokens |
+| `connect()` | Requires the API key triple and an explicit account, then loads instruments. Does not call `/auth/token`. |
+| `disconnect()` | Drops the local session. There is no token to revoke. |
+| `account()` | Account supplied to the builder or `GODARK_ACCOUNT` |
+| `get_me()` | Returns an error. Browser session cookies are not implemented. |
 
 ### Encrypted REST commands
 

@@ -1,7 +1,18 @@
 //! HTTP transport for docs-shaped REST (`/api/v1/*`).
+//!
+//! Public GETs (`/time`, `/instruments`, `/rate-limits`, and the public market
+//! snapshots) are unsigned. Every other request is HMAC-SHA256 signed with the
+//! API key. The edge resolves the account from that key; this transport does
+//! not call `/api/v1/auth/token`.
 
-use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
-use serde_json::{json, Value};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine as _;
+use hmac::{Hmac, Mac};
+use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::error::{GodarkError, Result};
 
@@ -28,6 +39,87 @@ fn unwrap_envelope(val: &Value) -> std::result::Result<&Value, RestEnvelopeError
         code: 1500,
         message: Some("missing data".into()),
     })
+}
+
+/// API-key material used to HMAC-sign a protected REST request.
+///
+/// The HMAC key is the raw 32-byte SHA-256 of the secret's UTF-8 bytes.
+#[derive(Clone)]
+pub struct RestSigner {
+    key_id: String,
+    passphrase: String,
+    signing_key: [u8; 32],
+}
+
+impl RestSigner {
+    /// `key_id` is `gdk_` plus 32 hex digits. `secret` is the plaintext API secret.
+    pub fn new(key_id: impl Into<String>, secret: &str, passphrase: impl Into<String>) -> Self {
+        let digest = Sha256::digest(secret.as_bytes());
+        let mut signing_key = [0u8; 32];
+        signing_key.copy_from_slice(&digest);
+        Self {
+            key_id: key_id.into(),
+            passphrase: passphrase.into(),
+            signing_key,
+        }
+    }
+
+    pub fn key_id(&self) -> &str {
+        &self.key_id
+    }
+}
+
+/// Base64 HMAC-SHA256 over `{timestamp_ms}{METHOD}{path}{body}`.
+///
+/// `path` is the path the client requests, including the query string.
+/// `body` is the raw body; an empty body is empty bytes. The edge accepts
+/// timestamps within 5 seconds of its clock.
+pub fn sign_request(
+    secret: &str,
+    timestamp_ms: i64,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> String {
+    let digest = Sha256::digest(secret.as_bytes());
+    let mut mac = Hmac::<Sha256>::new_from_slice(&digest).expect("HMAC accepts any key length");
+    mac.update(format!("{timestamp_ms}{method}{path}").as_bytes());
+    mac.update(body);
+    BASE64.encode(mac.finalize().into_bytes())
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn header_str(name: &'static str, value: &str) -> Result<HeaderValue> {
+    HeaderValue::from_str(value)
+        .map_err(|e| GodarkError::Authentication(format!("invalid {name} header value: {e}")))
+}
+
+fn signed_headers(signer: &RestSigner, method: &str, path: &str, body: &[u8]) -> Result<HeaderMap> {
+    let timestamp_ms = now_ms();
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(&signer.signing_key).expect("HMAC accepts any key length");
+    mac.update(format!("{timestamp_ms}{method}{path}").as_bytes());
+    mac.update(body);
+    let signature = BASE64.encode(mac.finalize().into_bytes());
+
+    let mut headers = HeaderMap::new();
+    headers.insert("API-Key", header_str("API-Key", &signer.key_id)?);
+    headers.insert(
+        "API-Passphrase",
+        header_str("API-Passphrase", &signer.passphrase)?,
+    );
+    headers.insert(
+        "API-Timestamp",
+        header_str("API-Timestamp", &timestamp_ms.to_string())?,
+    );
+    headers.insert("API-Signature", header_str("API-Signature", &signature)?);
+    Ok(headers)
 }
 
 /// Thin [`reqwest::Client`] wrapper.
@@ -70,131 +162,86 @@ impl RestTransport {
         data_clone_from_env(&v)
     }
 
-    pub async fn auth_token_document_body(
-        &self,
-        grant_type: &str,
-        client_id: &str,
-        client_secret: &str,
-        passphrase: &str,
-    ) -> Result<Value> {
-        let body = json!({
-            "grant_type": grant_type,
-            "client_id": client_id,
-            "client_secret": client_secret,
-            "passphrase": passphrase,
-        });
-        post_json_envelope(&self.client, self.url("/api/v1/auth/token"), None, body).await
-    }
-
-    pub async fn auth_token_legacy_token(&self, token: &str) -> Result<Value> {
-        let body = json!({ "token": token });
-        post_json_envelope(&self.client, self.url("/api/v1/auth/token"), None, body).await
-    }
-
-    pub async fn post_orders_encrypted(&self, bearer: &str, body: Value) -> Result<Value> {
-        post_json_envelope(&self.client, self.url("/api/v1/orders"), Some(bearer), body).await
-    }
-
-    /// `GET /api/v1/leverage` — returns cached per-symbol leverage settings.
-    pub async fn get_leverage(&self, bearer: &str) -> Result<Value> {
-        let mut h = HeaderMap::new();
-        h.insert(
-            AUTHORIZATION,
-            HeaderValue::from_str(&format!("Bearer {bearer}"))
-                .map_err(|e| GodarkError::Connection(e.to_string()))?,
-        );
+    /// Unsigned `GET /api/v1/rate-limits`.
+    pub async fn rate_limits_public(&self) -> Result<Value> {
         let r = self
             .client
-            .get(self.url("/api/v1/leverage"))
-            .headers(h)
+            .get(self.url("/api/v1/rate-limits"))
             .send()
             .await
-            .map_err(|e| GodarkError::Connection(format!("GET /leverage: {e}")))?;
+            .map_err(|e| GodarkError::Connection(format!("GET /api/v1/rate-limits: {e}")))?;
         let v = parse_ok_json(r).await?;
         data_clone_from_env(&v)
     }
 
-    /// Encrypted `POST /api/v1/leverage` — update leverage setting.
-    pub async fn post_leverage_encrypted(&self, bearer: &str, body: Value) -> Result<Value> {
-        self.post_encrypted("/api/v1/leverage", bearer, body).await
+    pub async fn post_orders_encrypted(&self, signer: &RestSigner, body: Value) -> Result<Value> {
+        self.post_encrypted("/api/v1/orders", signer, body).await
     }
 
-    pub async fn post_encrypted(&self, path: &str, bearer: &str, body: Value) -> Result<Value> {
-        post_json_envelope(&self.client, self.url(path), Some(bearer), body).await
+    /// `GET /api/v1/leverage` — returns cached per-symbol leverage settings.
+    pub async fn get_leverage(&self, signer: &RestSigner) -> Result<Value> {
+        let v = self
+            .signed_empty(reqwest::Method::GET, "/api/v1/leverage", signer)
+            .await?;
+        data_clone_from_env(&v)
+    }
+
+    /// Encrypted `POST /api/v1/leverage` — update leverage setting.
+    pub async fn post_leverage_encrypted(&self, signer: &RestSigner, body: Value) -> Result<Value> {
+        self.post_encrypted("/api/v1/leverage", signer, body).await
+    }
+
+    pub async fn post_encrypted(
+        &self,
+        path: &str,
+        signer: &RestSigner,
+        body: Value,
+    ) -> Result<Value> {
+        let bytes = serde_json::to_vec(&body)
+            .map_err(|e| GodarkError::Connection(format!("encode json: {e}")))?;
+        self.signed_json(reqwest::Method::POST, path, signer, bytes)
+            .await
     }
 
     pub async fn delete_orders_encrypted(
         &self,
-        bearer: &str,
+        signer: &RestSigner,
         order_id: &str,
         body: Value,
     ) -> Result<Value> {
-        let url = format!("{}/api/v1/orders/{}", self.base, order_id);
-        signed_delete_json(&self.client, url, bearer, body).await
+        let path = format!("/api/v1/orders/{order_id}");
+        let bytes = serde_json::to_vec(&body)
+            .map_err(|e| GodarkError::Connection(format!("encode json: {e}")))?;
+        self.signed_json(reqwest::Method::DELETE, &path, signer, bytes)
+            .await
     }
 
     pub async fn patch_orders_encrypted(
         &self,
-        bearer: &str,
+        signer: &RestSigner,
         order_id: &str,
         body: Value,
     ) -> Result<Value> {
-        let url = format!("{}/api/v1/orders/{}", self.base, order_id);
-        signed_patch_json(&self.client, url, bearer, body).await
+        let path = format!("/api/v1/orders/{order_id}");
+        let bytes = serde_json::to_vec(&body)
+            .map_err(|e| GodarkError::Connection(format!("encode json: {e}")))?;
+        self.signed_json(reqwest::Method::PATCH, &path, signer, bytes)
+            .await
     }
 
     /// `GET /api/v1/orders/history` — terminal rows (plaintext after edge decrypt).
     ///
     /// The route returns either a raw `{rows, next_cursor}` object or a docs envelope.
-    pub async fn get_order_history(&self, bearer: &str, limit: u32) -> Result<Value> {
-        let mut h = HeaderMap::new();
-        h.insert(
-            AUTHORIZATION,
-            HeaderValue::from_str(&format!("Bearer {bearer}"))
-                .map_err(|e| GodarkError::Connection(e.to_string()))?,
-        );
-        let r = self
-            .client
-            .get(self.url("/api/v1/orders/history"))
-            .query(&[("limit", limit.to_string())])
-            .headers(h)
-            .send()
-            .await
-            .map_err(|e| GodarkError::Connection(format!("GET order history: {e}")))?;
-        let v = parse_ok_json(r).await?;
+    /// The signed path includes the `limit` query.
+    pub async fn get_order_history(&self, signer: &RestSigner, limit: u32) -> Result<Value> {
+        let path = format!("/api/v1/orders/history?limit={limit}");
+        let v = self
+            .signed_empty(reqwest::Method::GET, &path, signer)
+            .await?;
         if v.get("rows").is_some() {
             return Ok(v);
         }
         data_clone_from_env(&v)
-    }
-
-    pub async fn revoke_token(&self, bearer: &str) -> Result<Value> {
-        post_json_envelope(
-            &self.client,
-            self.url("/api/v1/auth/token/revoke"),
-            Some(bearer),
-            json!({}),
-        )
-        .await
-    }
-
-    /// `GET /api/v1/auth/me` — returns the authenticated user's profile.
-    /// The response is a flat JSON object (no envelope wrapper).
-    pub async fn get_auth_me(&self, bearer: &str) -> Result<Value> {
-        let mut h = HeaderMap::new();
-        h.insert(
-            AUTHORIZATION,
-            HeaderValue::from_str(&format!("Bearer {bearer}"))
-                .map_err(|e| GodarkError::Connection(e.to_string()))?,
-        );
-        let r = self
-            .client
-            .get(self.url("/api/v1/auth/me"))
-            .headers(h)
-            .send()
-            .await
-            .map_err(|e| GodarkError::Connection(format!("GET /auth/me: {e}")))?;
-        parse_ok_json(r).await
     }
 
     /// Public funding rates (`GET /api/v1/market-data/funding-rates`, raw JSON array).
@@ -227,6 +274,52 @@ impl RestTransport {
             .send()
             .await
             .map_err(|e| GodarkError::Connection(format!("GET volume: {e}")))?;
+        parse_ok_json(r).await
+    }
+
+    async fn signed_empty(
+        &self,
+        method: reqwest::Method,
+        path_and_query: &str,
+        signer: &RestSigner,
+    ) -> Result<Value> {
+        self.dispatch_signed(method, path_and_query, signer, None)
+            .await
+    }
+
+    async fn signed_json(
+        &self,
+        method: reqwest::Method,
+        path_and_query: &str,
+        signer: &RestSigner,
+        body: Vec<u8>,
+    ) -> Result<Value> {
+        let v = self
+            .dispatch_signed(method, path_and_query, signer, Some(body))
+            .await?;
+        data_clone_from_env(&v)
+    }
+
+    async fn dispatch_signed(
+        &self,
+        method: reqwest::Method,
+        path_and_query: &str,
+        signer: &RestSigner,
+        body: Option<Vec<u8>>,
+    ) -> Result<Value> {
+        let raw = body.as_deref().unwrap_or(b"");
+        let headers = signed_headers(signer, method.as_str(), path_and_query, raw)?;
+        let mut req = self
+            .client
+            .request(method.clone(), self.url(path_and_query))
+            .headers(headers);
+        if let Some(bytes) = body {
+            req = req.header(CONTENT_TYPE, "application/json").body(bytes);
+        }
+        let r = req
+            .send()
+            .await
+            .map_err(|e| GodarkError::Connection(format!("{method} {path_and_query}: {e}")))?;
         parse_ok_json(r).await
     }
 }
@@ -262,59 +355,21 @@ async fn parse_ok_json(r: reqwest::Response) -> Result<Value> {
     serde_json::from_str(&txt).map_err(|e| GodarkError::Connection(format!("json: {e}")))
 }
 
-async fn post_json_envelope(
-    client: &reqwest::Client,
-    url: String,
-    bearer: Option<&str>,
-    body: Value,
-) -> Result<Value> {
-    let mut req = client
-        .post(url)
-        .header(CONTENT_TYPE, "application/json")
-        .json(&body);
-    if let Some(b) = bearer {
-        req = req.bearer_auth(b);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signature_matches_edge_preimage() {
+        // Same preimage as gdx-edge `signature::sign`: decimal ms, method,
+        // full path (query included), then raw body. Key is SHA-256(secret).
+        let sig = sign_request("secret", 1_000, "POST", "/api/v1/orders?x=1", b"{}");
+        assert_eq!(sig, "Hfl7v7zrUYH97uTUXkjgmEK4mCk3meqtWE7o/x6FCB4=");
+        let empty = sign_request("secret", 10_000, "GET", "/api/v1/leverage", b"");
+        assert_eq!(empty, "jmmXu58WOK1A+WOVhgiDhNRqAfiCMoHylxF5MG/7ESc=");
+        assert_ne!(
+            sign_request("secret", 1_000, "POST", "/orders?x=1", b"{}"),
+            sig
+        );
     }
-    let r = req
-        .send()
-        .await
-        .map_err(|e| GodarkError::Connection(format!("post: {e}")))?;
-    let v = parse_ok_json(r).await?;
-    data_clone_from_env(&v)
-}
-
-async fn signed_delete_json(
-    client: &reqwest::Client,
-    url: String,
-    bearer: &str,
-    body: Value,
-) -> Result<Value> {
-    let r = client
-        .delete(url)
-        .header(CONTENT_TYPE, "application/json")
-        .bearer_auth(bearer)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| GodarkError::Connection(format!("delete order: {e}")))?;
-    let v = parse_ok_json(r).await?;
-    data_clone_from_env(&v)
-}
-
-async fn signed_patch_json(
-    client: &reqwest::Client,
-    url: String,
-    bearer: &str,
-    body: Value,
-) -> Result<Value> {
-    let r = client
-        .patch(url)
-        .header(CONTENT_TYPE, "application/json")
-        .bearer_auth(bearer)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| GodarkError::Connection(format!("patch order: {e}")))?;
-    let v = parse_ok_json(r).await?;
-    data_clone_from_env(&v)
 }

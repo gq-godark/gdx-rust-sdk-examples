@@ -118,16 +118,17 @@ impl Default for TransportConfig {
 #[non_exhaustive]
 pub struct GodarkConfig {
     /// Legacy opaque WebSocket login token (`api_key`). Empty when using
-    /// `api_key_id` + `api_secret` + passphrase (those mint a REST access token
-    /// at connect time instead of putting the secret on the socket).
+    /// `api_key_id` + `api_secret` + passphrase (those sign `GET /ws/v1`
+    /// instead of putting the secret on the socket).
     pub auth_token: String,
     pub base_url: String,
     pub auto_reconnect: bool,
     pub symbol_map: HashMap<String, u64>,
     pub transport: TransportConfig,
-    /// Pre-configured account. When the edge auth response does not include
-    /// `account`, the SDK falls back to this value.  Resolved from
-    /// `.account()` builder call or `GODARK_ACCOUNT` / `GDX_ACCOUNT`.
+    /// Pre-configured account. The edge binds the account to the API key and
+    /// does not return it on REST. Resolved from `.account()` or
+    /// `GODARK_ACCOUNT` / `GDX_ACCOUNT`. WebSocket login still prefers the
+    /// account in the login reply, then this value.
     pub account: Option<AccountId>,
     /// Pinned sequencer HPKE static X25519 public key (64 hex).
     /// From `.hpke_static_public_key_hex()`, `GDX_HPKE_STATIC_PUBLIC_KEY`, or Environment preset.
@@ -140,7 +141,8 @@ pub struct GodarkConfig {
     pub(crate) place_order_terminal_timeout: Duration,
     /// When true, caller supplied custom symbols via builder; skip edge fetch.
     pub(crate) explicit_symbol_map: bool,
-    /// Client-credentials triple for minting `POST /api/v1/auth/token`.
+    /// API key triple. WebSocket login signs `GET /ws/v1`. REST signs each
+    /// protected request. The edge does not mint an access token.
     pub(crate) api_key_id: Option<String>,
     pub(crate) api_secret: Option<String>,
     pub(crate) passphrase: Option<String>,
@@ -245,9 +247,11 @@ impl GodarkConfigBuilder {
         self
     }
 
-    /// Set the account explicitly. Required when the edge auth response does
-    /// not return `account` (e.g. localnet / static-key auth). Falls back to
-    /// `GODARK_ACCOUNT` / `GDX_ACCOUNT` environment variables at build time.
+    /// Set the account explicitly. REST does not receive it from the edge
+    /// (the key selects the account). WebSocket login uses the login reply
+    /// when present, then this value. Falls back to `GODARK_ACCOUNT` /
+    /// `GDX_ACCOUNT` at build time. Local stack:
+    /// `4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`.
     pub fn account(mut self, account: impl Into<String>) -> Self {
         self.account_input = Some(account.into());
         self
@@ -274,7 +278,7 @@ impl GodarkConfigBuilder {
                             "passphrase is required when using api_key_id and api_secret".into(),
                         )
                     })?;
-                    // Do not concatenate the secret into auth_token — connect mints a JWT.
+                    // Do not concatenate the secret into auth_token — login signs GET /ws/v1.
                     (String::new(), Some(id), Some(secret), Some(pp))
                 }
                 (None, None, Some(key)) => {

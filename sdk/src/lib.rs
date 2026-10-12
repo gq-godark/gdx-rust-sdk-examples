@@ -3,7 +3,6 @@
 //! Protocol source of truth: **gdx-edge** + **gdx-sequencer** (HPKE Base,
 //! `TradingWsBinaryFrame`, REST one-shot HPKE).
 
-mod access_token;
 mod client;
 mod config;
 mod decimals;
@@ -49,7 +48,7 @@ pub mod testing {
     pub use crate::hpke::{
         info_for_conn, nonce_from_u64, open_session, SealedSession, StaticKeyPair, WIRE_VERSION,
     };
-    pub use crate::rest_transport::RestTransport;
+    pub use crate::rest_transport::{sign_request, RestSigner, RestTransport};
     pub use crate::session::CryptoSession;
 
     pub mod proto_bridge {
