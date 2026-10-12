@@ -215,7 +215,7 @@ not expose `PlaceOrderOptions`, explicit confirmation selection, or
 | `get_order(order_id)` | Encrypted private order row for the owner |
 | `get_order_by_client_id(client_id)` | Same row, selected by the bot client id |
 | `await_terminal_status(...)` | Poll lookup until filled, cancelled, or rejected |
-| `get_leverage()` | Authenticated leverage snapshot |
+| `get_leverage()` | Returns an explicit unsupported error on the current edge (`GET /api/v1/leverage` is 405); use encrypted `update_leverage()` and the WebSocket leverage stream |
 | `get_funding_rates()` | Public funding-rate snapshot |
 | `get_open_interest()` | Public open-interest snapshot |
 | `get_volume()` | Public 24-hour volume snapshot |

@@ -81,7 +81,7 @@ Copy `VITE_GDX_HPKE_STATIC_PUBKEY` from `gdx-web/.env.localnet` if your pin diff
 ### From a released ZIP (recommended for MMs)
 
 Download the latest `godark-rust-sdk-*.zip` from
-[GitHub Releases](https://github.com/gq-godark/gdx-rust-sdk-examples/releases)
+[GitLab Releases](https://gitlab.prod-env.goquant.io/godark/gdx-rust-sdk-examples/-/releases)
 and unzip it. The bundle contains the example sources under `examples/`, the
 vendored `godark` crate under `sdk/`, and a top-level `Cargo.toml` so
 recipients build with `cargo build --release --examples`.
@@ -104,7 +104,7 @@ itself comes from the vendored copy in the zip.
 ### From a git clone (development)
 
 ```bash
-git clone https://github.com/gq-godark/gdx-rust-sdk-examples.git
+git clone https://gitlab.prod-env.goquant.io/godark/gdx-rust-sdk-examples.git
 cd gdx-rust-sdk-examples
 cp .env.example .env
 # fill in credentials
@@ -218,7 +218,7 @@ The source of truth for what ships is always
 
 CI publishes a tagged `godark-rust-sdk-*.zip` on every push to
 `main` via `.github/workflows/release.yml`; download from
-[GitHub Releases](https://github.com/gq-godark/gdx-rust-sdk-examples/releases).
+[GitLab Releases](https://gitlab.prod-env.goquant.io/godark/gdx-rust-sdk-examples/-/releases).
 
 ## Layout
 

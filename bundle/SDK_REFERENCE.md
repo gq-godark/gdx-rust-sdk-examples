@@ -169,7 +169,9 @@ REST reads:
 
 - `get_order(order_id)` and `get_order_by_client_id(client_id)` return the owner's encrypted private order row.
 - `await_terminal_status(...)` polls until filled, cancelled, or rejected.
-- `get_leverage()` returns typed leverage settings.
+- `get_leverage()` reports that the current edge has no leverage-read route
+  (`GET /api/v1/leverage` is 405). Use encrypted `update_leverage()` and the
+  WebSocket leverage stream.
 - `get_funding_rates()`, `get_open_interest()`, and `get_volume()` return
   public `serde_json::Value` snapshots.
 
