@@ -120,6 +120,14 @@ A bot-generated client order id is sealed inside the encrypted place. The sequen
 order update. `Confirmation::Ack` returns at the sequencer acknowledgement
 boundary; callers must consume updates for later rejects and fills.
 
+On a live `OrderUpdate`, `price` is the submitted limit price. Execution VWAP
+is `avg_fill_price`: an exact decimal `Option<String>` that is `None` before
+any fill and is never the limit price. Do not substitute `price` when
+`avg_fill_price` is absent. `trading_fee` and `realized_pnl` are also
+`Option<String>` exact decimals and stay `None` when the venue omits them
+(`realized_pnl` is absent when the fill did not realize PnL). A negative
+`trading_fee` is a maker rebate; keep the signed decimal as received.
+
 ## `GodarkRestClient`
 
 Encrypted REST trading is supported. Each encrypted command performs a fresh
@@ -195,7 +203,11 @@ Do not infer SDK support merely because an edge route exists.
 
 - Identity: `AccountId`
 - Placement: `OrderAck`, `Confirmation`, `PlaceOrderOptions`
-- Orders: `OrderUpdate`, `OrderStatus`, `OrderUpdateType`, `CancelReason`
+- Orders: `OrderUpdate` (`price` is the submitted limit; optional
+  `avg_fill_price` is execution VWAP, and optional `trading_fee` /
+  `realized_pnl` are absent until the venue sends them; a negative
+  `trading_fee` is a maker rebate), `OrderStatus`, `OrderUpdateType`,
+  `CancelReason`
 - Positions/account: `PositionRow`, `PositionsSnapshot`, `BalanceUpdate`,
   `AccountMarginUpdate`, `AccountMarginSummary`, `LeverageSettings`
 - Batch/MM: `MassQuoteLegInput`, `MassQuoteAck`, `BatchCancelAck`,

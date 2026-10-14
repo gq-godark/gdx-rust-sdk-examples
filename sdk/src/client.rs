@@ -2451,6 +2451,9 @@ fn parse_cleartext_order_update(msg: &Value) -> Option<OrderUpdate> {
             .unwrap_or(false),
         correlation_id: json_u128(msg, "correlation_id").unwrap_or_default(),
         timestamp: json_u64(msg, "timestamp").unwrap_or_default(),
+        avg_fill_price: json_opt_decimal(msg, "avg_fill_price"),
+        trading_fee: json_opt_decimal(msg, "trading_fee"),
+        realized_pnl: json_opt_decimal(msg, "realized_pnl"),
     })
 }
 
@@ -2471,6 +2474,15 @@ fn json_account(msg: &Value) -> AccountId {
         .and_then(Value::as_str)
         .and_then(|value| value.parse().ok())
         .unwrap_or_default()
+}
+
+/// Exact decimal string from JSON. Missing, null, empty, and non-string
+/// values are `None` so prices and fees are never coerced through `f64`.
+fn json_opt_decimal(msg: &Value, key: &str) -> Option<String> {
+    match msg.get(key)? {
+        Value::String(value) if !value.is_empty() => Some(value.clone()),
+        _ => None,
+    }
 }
 
 fn json_string(msg: &Value, key: &str, default: &str) -> String {
@@ -2641,6 +2653,9 @@ mod tests {
             post_only: false,
             correlation_id: 0,
             timestamp: 0,
+            avg_fill_price: None,
+            trading_fee: None,
+            realized_pnl: None,
         };
         observe_place_order_update(&client.place_outcomes, &update);
         let got = client
@@ -2681,6 +2696,9 @@ mod tests {
                 post_only: false,
                 correlation_id: 0,
                 timestamp: 0,
+                avg_fill_price: None,
+                trading_fee: None,
+                realized_pnl: None,
             });
         }
         fail_place_outcome_waiters(&client.place_outcomes, "disconnected while waiting");
@@ -2736,6 +2754,9 @@ mod tests {
             post_only: false,
             correlation_id: 0,
             timestamp: 0,
+            avg_fill_price: None,
+            trading_fee: None,
+            realized_pnl: None,
         };
         assert!(!is_terminal_place_update(&base));
         for update_type in [
@@ -2783,6 +2804,39 @@ mod tests {
         let update = parse_cleartext_order_update(&msg).expect("parse");
         assert_eq!(update.reject_reason.as_deref(), Some("2007"));
         assert_eq!(update.msg.as_deref(), Some("far from mark"));
+        assert_eq!(update.price, "1");
+        assert!(update.avg_fill_price.is_none());
+        assert!(update.trading_fee.is_none());
+        assert!(update.realized_pnl.is_none());
+
+        let numeric = json!({
+            "order_id": "7",
+            "price": "68043.125",
+            "avg_fill_price": 68043.125,
+            "trading_fee": -0.125,
+            "realized_pnl": 12.50
+        });
+        let dropped = parse_cleartext_order_update(&numeric).expect("parse");
+        assert!(dropped.avg_fill_price.is_none());
+        assert!(dropped.trading_fee.is_none());
+        assert!(dropped.realized_pnl.is_none());
+        assert_eq!(dropped.price, "68043.125");
+    }
+
+    #[test]
+    fn test_parse_cleartext_order_update_fill_economics() {
+        let msg = json!({
+            "order_id": "8",
+            "price": "68000",
+            "avg_fill_price": "68043.125",
+            "trading_fee": "-0.125",
+            "realized_pnl": "12.50"
+        });
+        let update = parse_cleartext_order_update(&msg).expect("parse");
+        assert_eq!(update.price, "68000");
+        assert_eq!(update.avg_fill_price.as_deref(), Some("68043.125"));
+        assert_eq!(update.trading_fee.as_deref(), Some("-0.125"));
+        assert_eq!(update.realized_pnl.as_deref(), Some("12.50"));
     }
 
     #[tokio::test]
@@ -2966,7 +3020,10 @@ mod tests {
                 "cum_fill": "1",
                 "cancel_reason": "USER_REQUESTED",
                 "correlation_id": "99",
-                "timestamp": 123
+                "timestamp": 123,
+                "avg_fill_price": "68043.125",
+                "trading_fee": "-0.125",
+                "realized_pnl": "12.50"
             })))
             .await
             .expect("send event");
@@ -2985,6 +3042,10 @@ mod tests {
         assert_eq!(update.cancel_reason, Some(CancelReason::UserRequested));
         assert_eq!(update.correlation_id, 99);
         assert_eq!(update.timestamp, 123);
+        assert_eq!(update.price, "101.5");
+        assert_eq!(update.avg_fill_price.as_deref(), Some("68043.125"));
+        assert_eq!(update.trading_fee.as_deref(), Some("-0.125"));
+        assert_eq!(update.realized_pnl.as_deref(), Some("12.50"));
     }
 
     #[tokio::test]

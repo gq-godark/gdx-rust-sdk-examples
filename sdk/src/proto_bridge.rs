@@ -1105,6 +1105,9 @@ pub fn parse_order_update(data: &[u8]) -> Result<OrderUpdate, GodarkError> {
         post_only: msg.post_only,
         correlation_id: correlation_id_to_u128(&msg.correlation_id),
         timestamp: msg.timestamp,
+        avg_fill_price: msg.avg_fill_price,
+        trading_fee: msg.trading_fee,
+        realized_pnl: msg.realized_pnl,
     })
 }
 
@@ -2564,6 +2567,10 @@ mod tests {
         assert!(!u.post_only);
         assert_eq!(u.correlation_id, 0x0403_0201);
         assert_eq!(u.timestamp, 1_700_000_000);
+        assert!(u.avg_fill_price.is_none());
+        assert!(u.trading_fee.is_none());
+        assert!(u.realized_pnl.is_none());
+        assert_ne!(u.avg_fill_price.as_deref(), Some(u.price.as_str()));
     }
 
     #[test]
@@ -2586,11 +2593,11 @@ mod tests {
             correlation_id: vec![],
             timestamp: 100,
             leverage: 1,
-            realized_pnl: None,
+            realized_pnl: Some("12.50".to_string()),
             order_type: OrderType::Limit.to_proto(),
             msg: None,
-            avg_fill_price: None,
-            trading_fee: None,
+            avg_fill_price: Some("68043.125".to_string()),
+            trading_fee: Some("-0.125".to_string()),
             take_profit: None,
             stop_loss: None,
             tpsl_status: None,
@@ -2606,6 +2613,10 @@ mod tests {
                 assert_eq!(u.account, AccountId::from_bytes(TEST_ACCOUNT));
                 assert_eq!(u.symbol_id, 3);
                 assert_eq!(u.update_type, OrderUpdateType::Open);
+                assert_eq!(u.price, "1");
+                assert_eq!(u.avg_fill_price.as_deref(), Some("68043.125"));
+                assert_eq!(u.trading_fee.as_deref(), Some("-0.125"));
+                assert_eq!(u.realized_pnl.as_deref(), Some("12.50"));
             }
             other => panic!("expected OrderUpdate, got {:?}", other),
         }

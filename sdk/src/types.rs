@@ -293,6 +293,16 @@ pub struct OrderUpdate {
     pub post_only: bool,
     pub correlation_id: u128,
     pub timestamp: u64,
+    /// Volume-weighted average fill price, exact decimal string. Absent before
+    /// any fill. This is never the order's limit price.
+    #[serde(default)]
+    pub avg_fill_price: Option<String>,
+    /// Trading fee, exact decimal string. Negative values are maker rebates.
+    #[serde(default)]
+    pub trading_fee: Option<String>,
+    /// Realized PnL, exact decimal string. Absent when the fill did not realize PnL.
+    #[serde(default)]
+    pub realized_pnl: Option<String>,
 }
 
 /// Authenticated user profile (`GET /api/v1/auth/me`, session JWT only).
@@ -557,6 +567,9 @@ mod tests {
             post_only: false,
             correlation_id: 999,
             timestamp: 1_700_000_000,
+            avg_fill_price: Some("68043.125".to_string()),
+            trading_fee: Some("-0.125".to_string()),
+            realized_pnl: Some("12.50".to_string()),
         };
         assert_eq!(u.order_id, "o1");
         assert_eq!(u.account, AccountId::default());
@@ -573,6 +586,15 @@ mod tests {
         assert_eq!(u.reject_reason.as_deref(), Some("bad"));
         assert_eq!(u.correlation_id, 999);
         assert_eq!(u.timestamp, 1_700_000_000);
+        assert_eq!(u.avg_fill_price.as_deref(), Some("68043.125"));
+        assert_eq!(u.trading_fee.as_deref(), Some("-0.125"));
+        assert_eq!(u.realized_pnl.as_deref(), Some("12.50"));
+
+        let without_economics = r#"{"order_id":"o1","account":"11111111111111111111111111111111","symbol_id":200,"side":"Sell","status":"PartiallyFilled","update_type":"PartiallyFilled","price":"1.5","quantity":"10","filled_qty":"3","remaining_qty":"7","cum_fill":"4.5","cancel_reason":"UserRequested","reject_reason":"bad","msg":"detail","reduce_only":true,"post_only":false,"correlation_id":999,"timestamp":1700000000}"#;
+        let absent: OrderUpdate = serde_json::from_str(without_economics).expect("deserialize");
+        assert!(absent.avg_fill_price.is_none());
+        assert!(absent.trading_fee.is_none());
+        assert!(absent.realized_pnl.is_none());
     }
 
     #[test]
@@ -606,6 +628,9 @@ mod tests {
             post_only: false,
             correlation_id: 0,
             timestamp: 0,
+            avg_fill_price: None,
+            trading_fee: None,
+            realized_pnl: None,
         };
         let _ = ou.clone();
         let _ = format!("{:?}", ou);

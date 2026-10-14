@@ -541,13 +541,35 @@ fn drain_orders(rx: &mut tokio::sync::mpsc::Receiver<godark::OrderUpdate>, label
             if u.post_only { "  post_only=true" } else { "" },
         );
         println!(
-            "ORDER  {:?}  id={}  status={:?}  filled={}  remaining={}{badges}",
-            u.update_type, u.order_id, u.status, u.filled_qty, u.remaining_qty
+            "ORDER  {:?}  id={}  status={:?}  filled={}  remaining={}{badges}{}",
+            u.update_type,
+            u.order_id,
+            u.status,
+            u.filled_qty,
+            u.remaining_qty,
+            fill_economics_suffix(&u)
         );
     }
     if count > 0 {
         println!("  ({count} order update(s) {label})");
     }
+}
+
+/// Prints execution VWAP, fee, and realized PnL only when the venue sent them.
+/// `avg_fill_price` is never replaced with the submitted limit in `price`.
+/// A negative `trading_fee` is a maker rebate and is printed as received.
+fn fill_economics_suffix(update: &godark::OrderUpdate) -> String {
+    let mut out = String::new();
+    if let Some(avg) = &update.avg_fill_price {
+        out.push_str(&format!("  avg_fill_price={avg}"));
+    }
+    if let Some(fee) = &update.trading_fee {
+        out.push_str(&format!("  trading_fee={fee}"));
+    }
+    if let Some(pnl) = &update.realized_pnl {
+        out.push_str(&format!("  realized_pnl={pnl}"));
+    }
+    out
 }
 
 async fn abort_orders(
