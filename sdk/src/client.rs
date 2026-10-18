@@ -219,8 +219,12 @@ impl GodarkClient {
         if !self.config.explicit_symbol_map {
             let rest =
                 crate::rest_client::resolve_rest_base_url(Some(self.config.base_url.clone()));
-            // In-process mock edges and localnet WS-only listeners share one port;
-            // an instruments GET would steal the accept() and break connect.
+            // In-process mock edges are WebSocket-only. An instruments GET on
+            // that port consumes their single accept and the later WebSocket
+            // connect fails. Localhost keeps the offline map unless the caller
+            // set symbols explicitly. A real edge (including this host's
+            // offchain stack) is reached by setting symbols from
+            // GET /api/v1/instruments before connect, or by using a non-local URL.
             let local = rest.contains("127.0.0.1") || rest.contains("localhost");
             if local {
                 let offline = crate::instruments::offline_catalog();

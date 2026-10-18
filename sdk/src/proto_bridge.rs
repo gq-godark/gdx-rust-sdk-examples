@@ -551,6 +551,12 @@ pub fn parse_batch_modify_ack(data: &[u8]) -> Result<crate::types::BatchModifyAc
     }
     let ack = sequencer::BatchModifyAck::decode(payload.as_slice())
         .map_err(|e| GodarkError::Encryption(format!("decode BatchModifyAck: {e}")))?;
+    if let Some(code) = ack.error_code {
+        return Err(crate::order_error_code::make_order_error_from_code(
+            Some(code),
+            ack.reject_text.as_deref(),
+        ));
+    }
     let results: Vec<crate::types::BatchModifyLegResult> = ack
         .results
         .into_iter()
@@ -729,6 +735,12 @@ fn decode_node_response_variant(
         }
         "batch_modify_ack" => {
             let a = sequencer::BatchModifyAck::decode(payload)?;
+            if let Some(code) = a.error_code {
+                return Err(crate::order_error_code::make_order_error_from_code(
+                    Some(code),
+                    a.reject_text.as_deref(),
+                ));
+            }
             Ok(NodeResponseKind::BatchModifyAck(
                 batch_modify_ack_from_proto(a),
             ))
@@ -1381,6 +1393,21 @@ mod tests {
         price_decimals: 8,
         quantity_decimals: 8,
     };
+
+    #[test]
+    fn batch_modify_ack_whole_request_reject_is_an_error() {
+        let ack = sequencer::BatchModifyAck {
+            error_code: Some(2011),
+            reject_text: Some("Order price too far from oracle".into()),
+            ..Default::default()
+        };
+        let err = parse_batch_modify_ack(&ack.encode_to_vec()).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("oracle") || msg.contains("2011"),
+            "unexpected error: {msg}"
+        );
+    }
 
     #[test]
     fn test_build_place_order_roundtrip() {
