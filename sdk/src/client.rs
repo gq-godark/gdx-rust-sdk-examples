@@ -471,7 +471,10 @@ impl GodarkClient {
                 return order_recovery::recover_unconfirmed_place(
                     client_order_id.as_deref(),
                     err,
-                    || self.get_order_by_client_id(&query_id),
+                    || async {
+                        self.wait_for_reconnect().await;
+                        self.get_order_by_client_id(&query_id).await
+                    },
                 )
                 .await;
             }
@@ -1716,6 +1719,21 @@ impl GodarkClient {
     // ------------------------------------------------------------------
     // Helpers
     // ------------------------------------------------------------------
+
+    /// After a disconnect, give auto-reconnect up to one command timeout so
+    /// place recovery can query Get Order instead of failing on a dead socket.
+    async fn wait_for_reconnect(&self) {
+        if self.connected.load(Ordering::SeqCst)
+            || !self.config.auto_reconnect
+            || self.intentional_close.load(Ordering::SeqCst)
+        {
+            return;
+        }
+        let deadline = tokio::time::Instant::now() + self.config.transport.command_timeout;
+        while !self.connected.load(Ordering::SeqCst) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
 
     fn ensure_ready(&self) -> Result<(), GodarkError> {
         if !self.connected.load(Ordering::SeqCst) {
