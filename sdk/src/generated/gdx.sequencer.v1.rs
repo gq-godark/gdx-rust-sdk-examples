@@ -201,7 +201,7 @@ pub struct GetAccountRequest {
 /// the mapping for 24 h after the order is terminal. A duplicate place with
 /// the same (account, client_order_id) returns the original order and does
 /// not create a second order. After a rejection the id is free: Get Order
-/// reads the rejection until a new place reuses the id.
+/// reads the rejection until a new place reuses the id or 24 h pass.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct GetOrderRequest {
     #[prost(bytes = "vec", tag = "1")]
@@ -219,6 +219,9 @@ pub struct GetOrderRequest {
 /// terminal orders share this row. Field numbers 1–24 match `OpenOrderRow`.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct OrderRow {
+    /// Venue order id. Zero only for an admission reject read by client id:
+    /// no order was created, status is REJECTED, and the row carries the
+    /// request's details and `reject_reason_code`.
     #[prost(uint64, tag = "1")]
     pub order_id: u64,
     #[prost(uint64, tag = "2")]

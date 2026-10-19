@@ -916,8 +916,8 @@ pub(crate) fn interpret_get_order(kind: NodeResponseKind) -> Result<OrderRow, Go
     match kind {
         NodeResponseKind::GetOrder {
             order: Some(row), ..
-        } => Ok(*row),
-        NodeResponseKind::GetOrder { order: None, .. } => Err(GodarkError::InvalidInput(
+        } if row.order_status == OrderStatus::Rejected || row.order_id != "0" => Ok(*row),
+        NodeResponseKind::GetOrder { .. } => Err(GodarkError::InvalidInput(
             "malformed Get Order reply: missing venue order".into(),
         )),
         NodeResponseKind::Ack {
@@ -1513,6 +1513,31 @@ mod tests {
         };
         let row = parse_get_order_reply(&reply.encode_to_vec(), "get_order").expect("row");
         assert!(row.triggered_order_id.is_none());
+    }
+
+    #[test]
+    fn order_id_zero_is_valid_only_on_a_rejected_row() {
+        let reply = |status: OrderStatus| sequencer::GetOrderReply {
+            correlation_id: u128::from_be_bytes(TEST_CORR).to_le_bytes().to_vec(),
+            order: Some(sequencer::OrderRow {
+                order_id: 0,
+                symbol_id: 1,
+                order_status: status.to_proto(),
+                reject_reason_code: Some(2011),
+                client_order_id: Some("bot-9".into()),
+                ..Default::default()
+            }),
+        };
+        let row = parse_get_order_reply(&reply(OrderStatus::Rejected).encode_to_vec(), "get_order")
+            .expect("rejected row");
+        assert_eq!(row.order_id, "0");
+        assert_eq!(row.order_status, OrderStatus::Rejected);
+        assert_eq!(row.reject_reason_code, Some(2011));
+        assert_eq!(row.client_order_id.as_deref(), Some("bot-9"));
+
+        let err = parse_get_order_reply(&reply(OrderStatus::New).encode_to_vec(), "get_order")
+            .expect_err("id 0 on a live row");
+        assert!(matches!(err, GodarkError::InvalidInput(_)), "{err:?}");
     }
 
     #[test]

@@ -47,13 +47,9 @@ where
         )));
     };
     match query().await {
-        Ok(row) if row.order_status == crate::enums::OrderStatus::Rejected => {
-            Err(GodarkError::Order {
-                message: "order rejected".into(),
-                error_code: row.reject_reason_code.map(|code| code.to_string()),
-                user_message: None,
-            })
-        }
+        Ok(row) if row.order_status == crate::enums::OrderStatus::Rejected => Err(
+            crate::order_error_code::make_order_error_from_code(row.reject_reason_code, None),
+        ),
         Ok(row) => Ok(ack_from_order_row(row)),
         Err(GodarkError::NotFound) => Err(GodarkError::PlaceAbsent(format!(
             "client_order_id {coid} is absent; retry the place with the same client_order_id"
@@ -176,8 +172,9 @@ mod tests {
             body: String::new(),
         }));
 
-        let mut rejected_row = row("42");
+        let mut rejected_row = row("0");
         rejected_row.order_status = OrderStatus::Rejected;
+        rejected_row.reject_reason_code = Some(2011);
         let rejected_recovery = recover_unconfirmed_place(
             Some("bot-1"),
             GodarkError::Timeout("ack".into()),
@@ -185,7 +182,13 @@ mod tests {
         )
         .await
         .expect_err("rejected row");
-        assert!(matches!(rejected_recovery, GodarkError::Order { .. }));
+        assert!(
+            matches!(
+                &rejected_recovery,
+                GodarkError::Order { error_code: Some(code), .. } if code == "2011"
+            ),
+            "{rejected_recovery:?}"
+        );
     }
 
     #[test]
