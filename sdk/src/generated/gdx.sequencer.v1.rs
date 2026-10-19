@@ -199,8 +199,9 @@ pub struct GetAccountRequest {
 /// `\[A-Za-z0-9_-\]`, and a present-but-blank (whitespace) value is rejected
 /// as invalid attributes — it is not treated as absent. The sequencer keeps
 /// the mapping for 24 h after the order is terminal. A duplicate place with
-/// the same (account, client_order_id) returns the original order, or the
-/// original admission rejection, and does not create a second order.
+/// the same (account, client_order_id) returns the original order and does
+/// not create a second order. After a rejection the id is free: Get Order
+/// reads the rejection until a new place reuses the id.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct GetOrderRequest {
     #[prost(bytes = "vec", tag = "1")]
@@ -523,7 +524,7 @@ pub struct PlaceOrderInput {
     /// Bot-generated client id. Encrypted with the place body. 1–64 chars,
     /// charset `\[A-Za-z0-9_-\]`. Present-but-blank is rejected. Held 24 h after
     /// terminal. A second place with the same (account, id) returns the
-    /// original order or the original admission rejection.
+    /// original order. A rejected id may be placed again.
     #[prost(string, optional, tag = "30")]
     pub client_order_id: ::core::option::Option<::prost::alloc::string::String>,
 }
