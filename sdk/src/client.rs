@@ -536,19 +536,37 @@ impl GodarkClient {
         &self,
         client_order_id: &str,
     ) -> Result<OrderRow, GodarkError> {
-        if client_order_id.trim().is_empty() {
-            return Err(GodarkError::InvalidInput("client_order_id is empty".into()));
-        }
-        self.query_order(0, Some(client_order_id)).await
+        let id = proto_bridge::normalize_client_order_id(Some(client_order_id))?
+            .ok_or_else(|| GodarkError::InvalidInput("client_order_id is empty".into()))?;
+        self.query_order(0, Some(&id)).await
     }
 
-    /// Get Order by client id, then cancel the returned venue order id.
+    /// Get Order by client id, then cancel that venue order on the row's symbol.
+    /// Terminal rows are not cancelled.
     pub async fn cancel_order_by_client_id(
         &self,
         client_order_id: &str,
         symbol: &str,
     ) -> Result<OrderAck, GodarkError> {
         let row = self.get_order_by_client_id(client_order_id).await?;
+        if matches!(
+            row.order_status,
+            OrderStatus::Filled
+                | OrderStatus::Cancelled
+                | OrderStatus::Rejected
+                | OrderStatus::Triggered
+        ) {
+            return Err(GodarkError::InvalidInput(
+                "cannot cancel a terminal order".into(),
+            ));
+        }
+        let symbol = self
+            .config
+            .symbol_map
+            .iter()
+            .find(|(_, id)| **id == row.symbol_id)
+            .map(|(name, _)| name.as_str())
+            .unwrap_or(symbol);
         self.cancel_order(&row.order_id, symbol).await
     }
 
@@ -2205,10 +2223,6 @@ fn take_encrypted_ack_waiter(
             return Some(tx);
         }
     }
-    if waiters.len() == 1 {
-        let key = *waiters.keys().next()?;
-        return waiters.remove(&key);
-    }
     None
 }
 
@@ -2574,6 +2588,7 @@ fn parse_order_status(raw: &str) -> OrderStatus {
         "FILLED" => OrderStatus::Filled,
         "CANCELLED" => OrderStatus::Cancelled,
         "REJECTED" => OrderStatus::Rejected,
+        "TRIGGERED" => OrderStatus::Triggered,
         _ => OrderStatus::New,
     }
 }
@@ -3302,8 +3317,8 @@ mod tests {
         let (tx, _rx) = oneshot::channel();
         let mut waiters = HashMap::new();
         waiters.insert(1u128, tx);
-        assert!(take_encrypted_ack_waiter(&mut waiters, [Some(99), None]).is_some());
-        assert!(waiters.is_empty());
+        assert!(take_encrypted_ack_waiter(&mut waiters, [Some(99), None]).is_none());
+        assert_eq!(waiters.len(), 1);
 
         let (a, _) = oneshot::channel();
         let (b, _) = oneshot::channel();

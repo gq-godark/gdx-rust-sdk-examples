@@ -12,9 +12,8 @@ use crate::types::{OrderAck, OrderRow};
 pub(crate) fn outcome_is_unconfirmed(err: &GodarkError) -> bool {
     match err {
         GodarkError::Timeout(_) | GodarkError::WebSocket(_) => true,
-        // HTTP status lines are answers from the edge. Reqwest/disconnect
-        // failures are not.
-        GodarkError::Connection(msg) => !msg.contains("HTTP "),
+        GodarkError::Http { status, .. } => matches!(*status, 408 | 500 | 502 | 503 | 504),
+        GodarkError::Connection(_) => true,
         _ => false,
     }
 }
@@ -101,6 +100,7 @@ mod tests {
             trading_fee: None,
             terminal_timestamp: None,
             client_order_id: Some("bot-1".into()),
+            triggered_order_id: None,
         }
     }
 
@@ -131,7 +131,7 @@ mod tests {
         let unknown = recover_unconfirmed_place(
             Some("bot-1"),
             GodarkError::Timeout("ack".into()),
-            || async { Err(GodarkError::Connection("HTTP 503".into())) },
+            || async { Err(GodarkError::Http { status: 503, body: String::new() }) },
         )
         .await
         .expect_err("query failed");
@@ -162,9 +162,14 @@ mod tests {
         .expect_err("reject");
         assert!(matches!(rejected, GodarkError::Order { .. }));
 
-        assert!(!outcome_is_unconfirmed(&GodarkError::Connection(
-            "HTTP 400: bad".into()
-        )));
+        assert!(!outcome_is_unconfirmed(&GodarkError::Http {
+            status: 400,
+            body: "bad".into(),
+        }));
+        assert!(outcome_is_unconfirmed(&GodarkError::Http {
+            status: 408,
+            body: String::new(),
+        }));
 
         let mut rejected_row = row("42");
         rejected_row.order_status = OrderStatus::Rejected;

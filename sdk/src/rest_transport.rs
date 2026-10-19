@@ -131,7 +131,10 @@ pub struct RestTransport {
 impl RestTransport {
     pub fn new(base_url: impl Into<String>) -> Self {
         Self {
-            client: reqwest::Client::new(),
+            client: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(45))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new()),
             base: base_url.into().trim_end_matches('/').to_string(),
         }
     }
@@ -343,10 +346,9 @@ async fn parse_ok_json(r: reqwest::Response) -> Result<Value> {
         .map_err(|e| GodarkError::Connection(format!("read body: {e}")))?;
     if !status.is_success() {
         let body = txt.trim();
-        return Err(if body.is_empty() {
-            GodarkError::Connection(format!("HTTP {status}"))
-        } else {
-            GodarkError::Connection(format!("HTTP {status}: {body}"))
+        return Err(GodarkError::Http {
+            status: status.as_u16(),
+            body: body.to_string(),
         });
     }
     if txt.trim().is_empty() {

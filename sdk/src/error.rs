@@ -20,6 +20,10 @@ pub enum GodarkError {
     #[error("connection error: {0}")]
     Connection(String),
 
+    /// HTTP status from the edge. 408 and 5xx on place are an unknown outcome.
+    #[error("http {status}: {body}")]
+    Http { status: u16, body: String },
+
     #[error("encryption error: {0}")]
     Encryption(String),
 

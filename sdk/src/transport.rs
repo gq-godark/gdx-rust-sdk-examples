@@ -289,6 +289,7 @@ impl EdgeTransport {
         let write_handle = tokio::spawn(Self::write_loop(ws_write, write_rx, event_tx.clone()));
         let recv_tracker = Arc::clone(&heartbeat_tracker);
         let recv_pending_sub = Arc::clone(&self.pending_sub);
+        let recv_write = write_tx.clone();
         let recv_handle = tokio::spawn(Self::recv_loop(
             ws_read,
             event_tx.clone(),
@@ -296,6 +297,7 @@ impl EdgeTransport {
             session_rx,
             recv_pending_sub,
             recv_tracker,
+            recv_write,
         ));
 
         let hb_write_tx = write_tx.clone();
@@ -543,6 +545,7 @@ impl EdgeTransport {
         mut session_rx: mpsc::Receiver<PendingSession>,
         pending_sub: Arc<Mutex<Option<PendingSubscription>>>,
         heartbeat_tracker: Arc<Mutex<HeartbeatTracker>>,
+        write_tx: mpsc::Sender<Message>,
     ) {
         let mut pending_cmd: Option<PendingCommand> = None;
         let mut pending_session: Option<PendingSession> = None;
@@ -600,6 +603,16 @@ impl EdgeTransport {
                         Message::Text(text) => {
                             let text_str: &str = text.as_ref();
                             let Ok(val) = serde_json::from_str::<Value>(text_str) else { continue };
+                            if val.get("op").and_then(|v| v.as_str()) == Some("ping") {
+                                let pong = serde_json::json!({
+                                    "op": "pong",
+                                    "id": val.get("id").cloned().unwrap_or(Value::Null),
+                                });
+                                if let Ok(text) = serde_json::to_string(&pong) {
+                                    let _ = write_tx.send(Message::Text(text.into())).await;
+                                }
+                                continue;
+                            }
                             let val = normalize_inbound_value(&val);
                             Self::dispatch(
                                 &val,

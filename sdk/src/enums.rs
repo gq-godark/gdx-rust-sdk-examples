@@ -32,6 +32,8 @@ pub enum OrderStatus {
     Filled,
     Cancelled,
     Rejected,
+    /// Stop parent after the child was spawned. Terminal, and a successful place.
+    Triggered,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -152,6 +154,7 @@ impl OrderStatus {
             3 => Self::Filled,
             4 => Self::Cancelled,
             5 => Self::Rejected,
+            6 => Self::Triggered,
             _ => Self::New,
         }
     }
@@ -163,6 +166,7 @@ impl OrderStatus {
             Self::Filled => 3,
             Self::Cancelled => 4,
             Self::Rejected => 5,
+            Self::Triggered => 6,
         }
     }
 }
@@ -331,6 +335,7 @@ mod tests {
             OrderStatus::Filled,
             OrderStatus::Cancelled,
             OrderStatus::Rejected,
+            OrderStatus::Triggered,
         ];
         for v in variants {
             assert_eq!(OrderStatus::from_proto(v.to_proto()), v);

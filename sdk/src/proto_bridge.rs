@@ -117,15 +117,33 @@ pub fn build_place_order_proto(
         peg_offset_bps: options.peg_offset_bps,
         trigger_price: normalize_opt_price(options.trigger_price.as_deref(), decimals)?,
         slippage_bps: options.slippage_bps,
-        client_order_id: options
-            .client_order_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string),
+        client_order_id: normalize_client_order_id(options.client_order_id.as_deref())?,
     };
     // HPKE body is the bare inner proto (PlaceOrderInput), not EdgeSequencerRequest.
     Ok(place.encode_to_vec())
+}
+
+/// 1–64 characters of `[A-Za-z0-9_-]`. Omitted is fine. Present blank is rejected.
+pub(crate) fn normalize_client_order_id(raw: Option<&str>) -> Result<Option<String>, GodarkError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let id = raw.trim();
+    if id.is_empty() {
+        return Err(GodarkError::InvalidInput(
+            "client_order_id must not be blank".into(),
+        ));
+    }
+    if id.len() > 64
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(GodarkError::InvalidInput(
+            "client_order_id must be 1..=64 characters of [A-Za-z0-9_-]".into(),
+        ));
+    }
+    Ok(Some(id.to_string()))
 }
 
 pub fn build_cancel_order_proto(
@@ -999,6 +1017,7 @@ fn parse_order_row(row: sequencer::OrderRow) -> OrderRow {
         trading_fee: row.trading_fee,
         terminal_timestamp: row.terminal_timestamp,
         client_order_id: row.client_order_id,
+        triggered_order_id: None,
     }
 }
 

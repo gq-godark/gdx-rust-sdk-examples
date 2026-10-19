@@ -453,6 +453,9 @@ pub struct OrderRow {
     pub trading_fee: Option<String>,
     pub terminal_timestamp: Option<u64>,
     pub client_order_id: Option<String>,
+    /// Child venue id when this row is a triggered stop parent.
+    #[serde(default)]
+    pub triggered_order_id: Option<String>,
 }
 
 /// One working order from a [`OpenOrdersSnapshot`].
