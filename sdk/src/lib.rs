@@ -46,7 +46,8 @@ pub mod pb {
 #[doc(hidden)]
 pub mod testing {
     pub use crate::hpke::{
-        info_for_conn, nonce_from_u64, open_session, SealedSession, StaticKeyPair, WIRE_VERSION,
+        info_for_conn, info_for_rest_request, nonce_from_u64, open_session, SealedSession,
+        StaticKeyPair, WIRE_VERSION,
     };
     pub use crate::rest_transport::{sign_request, RestSigner, RestTransport};
     pub use crate::session::CryptoSession;

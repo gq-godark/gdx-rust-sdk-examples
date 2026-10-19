@@ -62,6 +62,7 @@ fn is_local_edge(edge: &str) -> bool {
     host.contains("127.0.0.1") || host.contains("localhost")
 }
 
+#[allow(dead_code)]
 pub fn rest_base_from_edge(edge_ws: &str) -> String {
     let u = edge_ws.trim_end_matches('/');
     if let Some(rest) = u.strip_prefix("wss://") {

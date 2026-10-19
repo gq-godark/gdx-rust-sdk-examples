@@ -497,99 +497,41 @@ fn batch_modify_ack_from_proto(ack: sequencer::BatchModifyAck) -> crate::types::
 
 /// Decode a MassQuoteAck (legacy NodeResponse wrapper or direct message).
 pub fn parse_mass_quote_ack(data: &[u8]) -> Result<crate::types::MassQuoteAck, GodarkError> {
-    let (variant, payload) = resolve_rest_payload(data, Some("mass_quote_ack"));
-    if variant != "mass_quote_ack" {
-        return Err(GodarkError::Order {
-            message: format!("Expected mass_quote_ack, got {variant}"),
-            error_code: None,
-            user_message: None,
-        });
-    }
+    let payload = expect_batch_variant(data, "mass_quote_ack")?;
     let ack = sequencer::MassQuoteAck::decode(payload.as_slice())
         .map_err(|e| GodarkError::Encryption(format!("decode MassQuoteAck: {e}")))?;
-    let results: Vec<crate::types::MassQuoteLegResult> = ack
-        .results
-        .into_iter()
-        .map(|r| crate::types::MassQuoteLegResult {
-            leg_index: r.leg_index,
-            status: mass_quote_leg_status_str(r.status).to_string(),
-            cancelled_order_id: (r.cancelled_order_id != 0)
-                .then(|| r.cancelled_order_id.to_string()),
-            new_order_id: (r.new_order_id != 0).then(|| r.new_order_id.to_string()),
-            error_code: r.error_code,
-            fill_count: r.fill_count,
-        })
-        .collect();
-    let success = !results.is_empty() && results.iter().all(|r| r.status != "failed");
-    Ok(crate::types::MassQuoteAck {
-        success,
-        sequence: ack.sequence.to_string(),
-        results,
-    })
+    reject_whole_batch(ack.error_code, ack.reject_text.as_deref())?;
+    Ok(mass_quote_ack_from_proto(ack))
 }
 
 /// Decode a BatchCancelAck (legacy NodeResponse wrapper or direct message).
 pub fn parse_batch_cancel_ack(data: &[u8]) -> Result<crate::types::BatchCancelAck, GodarkError> {
-    let (variant, payload) = resolve_rest_payload(data, Some("batch_cancel_ack"));
-    if variant != "batch_cancel_ack" {
-        return Err(GodarkError::Order {
-            message: format!("Expected batch_cancel_ack, got {variant}"),
-            error_code: None,
-            user_message: None,
-        });
-    }
+    let payload = expect_batch_variant(data, "batch_cancel_ack")?;
     let ack = sequencer::BatchCancelAck::decode(payload.as_slice())
         .map_err(|e| GodarkError::Encryption(format!("decode BatchCancelAck: {e}")))?;
-    let results: Vec<crate::types::BatchCancelLegResult> = ack
-        .results
-        .into_iter()
-        .map(|r| crate::types::BatchCancelLegResult {
-            order_id: r.order_id.to_string(),
-            cancelled: r.cancelled,
-            error_code: r.error_code,
-        })
-        .collect();
-    let success = !results.is_empty() && results.iter().all(|r| r.cancelled);
-    Ok(crate::types::BatchCancelAck {
-        success,
-        sequence: ack.sequence.to_string(),
-        results,
-    })
+    reject_whole_batch(ack.error_code, ack.reject_text.as_deref())?;
+    Ok(batch_cancel_ack_from_proto(ack))
 }
 
 /// Decode a BatchModifyAck (legacy NodeResponse wrapper or direct message).
 pub fn parse_batch_modify_ack(data: &[u8]) -> Result<crate::types::BatchModifyAck, GodarkError> {
-    let (variant, payload) = resolve_rest_payload(data, Some("batch_modify_ack"));
-    if variant != "batch_modify_ack" {
+    let payload = expect_batch_variant(data, "batch_modify_ack")?;
+    let ack = sequencer::BatchModifyAck::decode(payload.as_slice())
+        .map_err(|e| GodarkError::Encryption(format!("decode BatchModifyAck: {e}")))?;
+    reject_whole_batch(ack.error_code, ack.reject_text.as_deref())?;
+    Ok(batch_modify_ack_from_proto(ack))
+}
+
+fn expect_batch_variant(data: &[u8], expected: &str) -> Result<Vec<u8>, GodarkError> {
+    let (variant, payload) = resolve_rest_payload(data, Some(expected));
+    if variant != expected {
         return Err(GodarkError::Order {
-            message: format!("Expected batch_modify_ack, got {variant}"),
+            message: format!("Expected {expected}, got {variant}"),
             error_code: None,
             user_message: None,
         });
     }
-    let ack = sequencer::BatchModifyAck::decode(payload.as_slice())
-        .map_err(|e| GodarkError::Encryption(format!("decode BatchModifyAck: {e}")))?;
-    if let Some(code) = ack.error_code {
-        return Err(crate::order_error_code::make_order_error_from_code(
-            Some(code),
-            ack.reject_text.as_deref(),
-        ));
-    }
-    let results: Vec<crate::types::BatchModifyLegResult> = ack
-        .results
-        .into_iter()
-        .map(|r| crate::types::BatchModifyLegResult {
-            order_id: r.order_id.to_string(),
-            modified: r.modified,
-            error_code: r.error_code,
-        })
-        .collect();
-    let success = !results.is_empty() && results.iter().all(|r| r.modified);
-    Ok(crate::types::BatchModifyAck {
-        success,
-        sequence: ack.sequence.to_string(),
-        results,
-    })
+    Ok(payload)
 }
 
 fn read_varint(data: &[u8], mut i: usize) -> Result<(u64, usize), GodarkError> {
@@ -739,6 +681,7 @@ fn decode_node_response_variant(
         }
         "mass_quote_ack" => {
             let a = sequencer::MassQuoteAck::decode(payload)?;
+            reject_whole_batch(a.error_code, a.reject_text.as_deref())?;
             let correlation_id = a.correlation_id.clone();
             Ok(NodeResponseKind::MassQuoteAck {
                 correlation_id,
@@ -747,18 +690,14 @@ fn decode_node_response_variant(
         }
         "batch_cancel_ack" => {
             let a = sequencer::BatchCancelAck::decode(payload)?;
+            reject_whole_batch(a.error_code, a.reject_text.as_deref())?;
             Ok(NodeResponseKind::BatchCancelAck(
                 batch_cancel_ack_from_proto(a),
             ))
         }
         "batch_modify_ack" => {
             let a = sequencer::BatchModifyAck::decode(payload)?;
-            if let Some(code) = a.error_code {
-                return Err(crate::order_error_code::make_order_error_from_code(
-                    Some(code),
-                    a.reject_text.as_deref(),
-                ));
-            }
+            reject_whole_batch(a.error_code, a.reject_text.as_deref())?;
             Ok(NodeResponseKind::BatchModifyAck(
                 batch_modify_ack_from_proto(a),
             ))
@@ -791,14 +730,31 @@ fn decode_node_response_variant(
     }
 }
 
+fn nonzero(code: Option<u32>) -> Option<u32> {
+    code.filter(|c| *c != 0)
+}
+
+/// A batch ack with a non-zero top-level `error_code` rejected the whole request.
+fn reject_whole_batch(
+    error_code: Option<u32>,
+    reject_text: Option<&str>,
+) -> Result<(), GodarkError> {
+    match nonzero(error_code) {
+        Some(code) => Err(crate::order_error_code::make_order_error_from_code(
+            Some(code),
+            reject_text,
+        )),
+        None => Ok(()),
+    }
+}
+
 fn ack_from_proto(ack: sequencer::AckMessage) -> NodeResponseKind {
     let (success, error_code, order_status) = match ack.ack_outcome {
         Some(o) => {
-            let mut success = o.kind == sequencer::AckOutcomeKind::Applied as i32;
-            let error_code = o.business_error_code.or(o.system_error_code);
-            if error_code.is_some() {
-                success = false;
-            }
+            // A non-zero error code wins over APPLIED: the command did not apply.
+            let error_code = nonzero(o.business_error_code).or(nonzero(o.system_error_code));
+            let success =
+                o.kind == sequencer::AckOutcomeKind::Applied as i32 && error_code.is_none();
             (
                 success,
                 error_code,
@@ -1017,7 +973,7 @@ fn parse_order_row(row: sequencer::OrderRow) -> OrderRow {
         trading_fee: row.trading_fee,
         terminal_timestamp: row.terminal_timestamp,
         client_order_id: row.client_order_id,
-        triggered_order_id: None,
+        triggered_order_id: row.triggered_order_id.map(|id| id.to_string()),
     }
 }
 
@@ -1139,6 +1095,7 @@ pub fn parse_order_update(data: &[u8]) -> Result<OrderUpdate, GodarkError> {
         avg_fill_price: msg.avg_fill_price,
         trading_fee: msg.trading_fee,
         realized_pnl: msg.realized_pnl,
+        triggered_order_id: msg.triggered_order_id.map(|id| id.to_string()),
     })
 }
 
@@ -1428,6 +1385,199 @@ mod tests {
         );
     }
 
+    fn ack_with_outcome(
+        kind: sequencer::AckOutcomeKind,
+        business: Option<u32>,
+        system: Option<u32>,
+    ) -> Vec<u8> {
+        sequencer::AckMessage {
+            sequence: 1,
+            order_id: 7,
+            correlation_id: Vec::new(),
+            pool_ack: None,
+            reject_text: None,
+            ack_outcome: Some(sequencer::AckOutcomeWire {
+                kind: kind as i32,
+                order_status: None,
+                business_error_code: business,
+                system_error_code: system,
+            }),
+            rest_error_code: None,
+        }
+        .encode_to_vec()
+    }
+
+    #[test]
+    fn applied_ack_with_error_code_is_not_applied() {
+        use sequencer::AckOutcomeKind::Applied;
+        let applied_2003 = ack_with_outcome(Applied, Some(ORDER_NOT_FOUND), None);
+        assert!(matches!(
+            parse_get_order_reply(&applied_2003, "ack"),
+            Err(GodarkError::NotFound)
+        ));
+        assert!(matches!(
+            parse_node_response(&applied_2003).unwrap(),
+            NodeResponseKind::Ack {
+                success: false,
+                error_code: Some(ORDER_NOT_FOUND),
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse_node_response(&ack_with_outcome(Applied, None, Some(5001))).unwrap(),
+            NodeResponseKind::Ack {
+                success: false,
+                error_code: Some(5001),
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse_node_response(&ack_with_outcome(Applied, Some(0), Some(0))).unwrap(),
+            NodeResponseKind::Ack {
+                success: true,
+                error_code: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn client_order_id_validation() {
+        assert!(matches!(
+            normalize_client_order_id(Some("   ")),
+            Err(GodarkError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            normalize_client_order_id(Some(&"a".repeat(65))),
+            Err(GodarkError::InvalidInput(_))
+        ));
+        for bad in ["bad id", "bad.id", "bad/id", "ünï"] {
+            assert!(
+                matches!(
+                    normalize_client_order_id(Some(bad)),
+                    Err(GodarkError::InvalidInput(_))
+                ),
+                "{bad:?} must be rejected"
+            );
+        }
+        assert_eq!(normalize_client_order_id(None).unwrap(), None);
+        assert_eq!(
+            normalize_client_order_id(Some("  bot_7-A  "))
+                .unwrap()
+                .as_deref(),
+            Some("bot_7-A")
+        );
+        let max = "Z9_-".repeat(16);
+        assert_eq!(
+            normalize_client_order_id(Some(&max)).unwrap().as_deref(),
+            Some(max.as_str())
+        );
+    }
+
+    #[test]
+    fn triggered_status_and_child_id_decode() {
+        let reply = sequencer::GetOrderReply {
+            correlation_id: u128::from_be_bytes(TEST_CORR).to_le_bytes().to_vec(),
+            order: Some(sequencer::OrderRow {
+                order_id: 50,
+                symbol_id: 1,
+                order_status: OrderStatus::Triggered.to_proto(),
+                client_order_id: Some("stop-1".into()),
+                triggered_order_id: Some(51),
+                ..Default::default()
+            }),
+        };
+        let row = parse_get_order_reply(&reply.encode_to_vec(), "get_order").expect("row");
+        assert_eq!(row.order_status, OrderStatus::Triggered);
+        assert_eq!(row.triggered_order_id.as_deref(), Some("51"));
+        assert_eq!(row.client_order_id.as_deref(), Some("stop-1"));
+
+        let update = sequencer::OrderUpdateMessage {
+            order_id: 50,
+            account: TEST_ACCOUNT.to_vec(),
+            order_status: OrderStatus::Triggered.to_proto(),
+            triggered_order_id: Some(51),
+            ..Default::default()
+        };
+        let parsed = parse_order_update(&update.encode_to_vec()).expect("update");
+        assert_eq!(parsed.status, OrderStatus::Triggered);
+        assert_eq!(parsed.triggered_order_id.as_deref(), Some("51"));
+
+        let untriggered = sequencer::OrderRow {
+            order_id: 52,
+            ..Default::default()
+        };
+        let reply = sequencer::GetOrderReply {
+            correlation_id: u128::from_be_bytes(TEST_CORR).to_le_bytes().to_vec(),
+            order: Some(untriggered),
+        };
+        let row = parse_get_order_reply(&reply.encode_to_vec(), "get_order").expect("row");
+        assert!(row.triggered_order_id.is_none());
+    }
+
+    #[test]
+    fn whole_request_batch_reject_is_an_error_on_both_decode_paths() {
+        let mass = sequencer::MassQuoteAck {
+            sequence: 7,
+            correlation_id: TEST_CORR.to_vec(),
+            error_code: Some(2011),
+            reject_text: Some("oracle".into()),
+            ..Default::default()
+        }
+        .encode_to_vec();
+        let cancel = sequencer::BatchCancelAck {
+            sequence: 7,
+            correlation_id: TEST_CORR.to_vec(),
+            error_code: Some(2011),
+            reject_text: Some("oracle".into()),
+            ..Default::default()
+        }
+        .encode_to_vec();
+        let modify = sequencer::BatchModifyAck {
+            sequence: 7,
+            correlation_id: TEST_CORR.to_vec(),
+            error_code: Some(2011),
+            reject_text: Some("oracle".into()),
+            ..Default::default()
+        }
+        .encode_to_vec();
+
+        for err in [
+            parse_mass_quote_ack(&mass).unwrap_err(),
+            parse_batch_cancel_ack(&cancel).unwrap_err(),
+            parse_batch_modify_ack(&modify).unwrap_err(),
+        ] {
+            assert!(err.to_string().contains("oracle"), "{err:?}");
+        }
+
+        for (bytes, message_type) in [
+            (&mass, "mass_quote_ack"),
+            (&cancel, "batch_cancel_ack"),
+            (&modify, "batch_modify_ack"),
+        ] {
+            let err = parse_node_response_with_expected(bytes, Some(message_type))
+                .expect_err(message_type);
+            assert!(
+                err.to_string().contains("oracle"),
+                "{message_type}: {err:?}"
+            );
+        }
+
+        let zero = sequencer::BatchCancelAck {
+            sequence: 7,
+            correlation_id: TEST_CORR.to_vec(),
+            error_code: Some(0),
+            results: vec![sequencer::BatchCancelLegResult {
+                order_id: 1,
+                cancelled: true,
+                error_code: None,
+            }],
+            ..Default::default()
+        };
+        let ack = parse_batch_cancel_ack(&zero.encode_to_vec()).expect("zero code is not a reject");
+        assert!(ack.success);
+    }
+
     #[test]
     fn test_build_place_order_roundtrip() {
         let bytes = build_place_order_proto(
@@ -1588,6 +1738,7 @@ mod tests {
                 trading_fee: Some("0.01".into()),
                 terminal_timestamp: None,
                 client_order_id: Some("bot-7".into()),
+                triggered_order_id: None,
             }),
         };
         let row = parse_get_order_reply(&reply.encode_to_vec(), "get_order").expect("row");
@@ -2593,6 +2744,7 @@ mod tests {
             trigger_price: None,
             reduce_only: true,
             post_only: false,
+            triggered_order_id: None,
         };
         let bytes = msg.encode_to_vec();
         let u = parse_order_update(&bytes).expect("parse");
@@ -2651,6 +2803,7 @@ mod tests {
             trigger_price: None,
             reduce_only: false,
             post_only: true,
+            triggered_order_id: None,
         };
         let bytes = inner.encode_to_vec();
         match parse_sequencer_to_edge_message(&bytes, "order_update").expect("parse") {

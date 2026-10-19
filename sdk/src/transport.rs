@@ -189,6 +189,21 @@ fn normalize_inbound_value(val: &Value) -> Value {
     }
 }
 
+/// Reply to an edge `{"op":"ping","id":..}` with `{"op":"pong","id":<same id>}`.
+/// The reply goes through the write loop like every other frame.
+fn edge_ping_reply(val: &Value) -> Option<Message> {
+    if val.get("op").and_then(|v| v.as_str()) != Some("ping") {
+        return None;
+    }
+    let pong = serde_json::json!({
+        "op": "pong",
+        "id": val.get("id").cloned().unwrap_or(Value::Null),
+    });
+    serde_json::to_string(&pong)
+        .ok()
+        .map(|text| Message::Text(text.into()))
+}
+
 /// Internal message types sent from the recv loop to the owner.
 #[derive(Debug)]
 pub enum TransportEvent {
@@ -248,6 +263,21 @@ pub struct EdgeTransport {
     heartbeat_handle: Option<JoinHandle<()>>,
     write_handle: Option<JoinHandle<()>>,
     connected: bool,
+}
+
+impl Drop for EdgeTransport {
+    fn drop(&mut self) {
+        for handle in [
+            self.heartbeat_handle.take(),
+            self.recv_handle.take(),
+            self.write_handle.take(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            handle.abort();
+        }
+    }
 }
 
 impl EdgeTransport {
@@ -603,14 +633,8 @@ impl EdgeTransport {
                         Message::Text(text) => {
                             let text_str: &str = text.as_ref();
                             let Ok(val) = serde_json::from_str::<Value>(text_str) else { continue };
-                            if val.get("op").and_then(|v| v.as_str()) == Some("ping") {
-                                let pong = serde_json::json!({
-                                    "op": "pong",
-                                    "id": val.get("id").cloned().unwrap_or(Value::Null),
-                                });
-                                if let Ok(text) = serde_json::to_string(&pong) {
-                                    let _ = write_tx.send(Message::Text(text.into())).await;
-                                }
+                            if let Some(pong) = edge_ping_reply(&val) {
+                                let _ = write_tx.send(pong).await;
                                 continue;
                             }
                             let val = normalize_inbound_value(&val);
@@ -1355,6 +1379,58 @@ mod tests {
             Some(TransportEvent::Disconnected) => {}
             other => panic!("expected Disconnected second, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn edge_ping_produces_pong_with_same_id() {
+        use tokio_tungstenite::tungstenite::Message;
+
+        let reply = super::edge_ping_reply(&json!({"id": "edge-hb", "op": "ping"}))
+            .expect("ping gets a reply");
+        let Message::Text(text) = reply else {
+            panic!("pong must be a text frame");
+        };
+        let pong: serde_json::Value = serde_json::from_str(text.as_ref()).unwrap();
+        assert_eq!(pong, json!({"op": "pong", "id": "edge-hb"}));
+        assert!(super::edge_ping_reply(&json!({"type": "pong"})).is_none());
+        assert!(super::edge_ping_reply(&json!({"op": "subscribe", "id": "x"})).is_none());
+    }
+
+    #[tokio::test]
+    async fn edge_ping_is_answered_on_the_socket() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            ws.send(Message::Text(r#"{"id":"edge-hb","op":"ping"}"#.into()))
+                .await
+                .unwrap();
+            while let Some(Ok(msg)) = ws.next().await {
+                if let Message::Text(text) = msg {
+                    let val: serde_json::Value = serde_json::from_str(text.as_ref()).unwrap();
+                    if val["op"] == "pong" {
+                        return val;
+                    }
+                }
+            }
+            panic!("socket closed before pong");
+        });
+
+        let mut transport = EdgeTransport::new(
+            &format!("ws://{addr}/ws/v1"),
+            crate::config::TransportConfig::default(),
+        );
+        transport.connect().await.expect("connect");
+        let pong = tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .expect("pong within 5 s")
+            .unwrap();
+        assert_eq!(pong, json!({"op": "pong", "id": "edge-hb"}));
+        transport.disconnect().await;
     }
 
     /// write_loop / heartbeat ping-fail must surface Disconnected (#56) so the

@@ -157,6 +157,9 @@ pub enum OrderStatus {
     Filled = 3,
     Cancelled = 4,
     Rejected = 5,
+    /// Stop parent after the trigger spawned the child. Terminal. The client
+    /// order id stays on this parent; `triggered_order_id` is the child.
+    Triggered = 6,
 }
 impl OrderStatus {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -171,6 +174,7 @@ impl OrderStatus {
             Self::Filled => "ORDER_STATUS_FILLED",
             Self::Cancelled => "ORDER_STATUS_CANCELLED",
             Self::Rejected => "ORDER_STATUS_REJECTED",
+            Self::Triggered => "ORDER_STATUS_TRIGGERED",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -182,6 +186,7 @@ impl OrderStatus {
             "ORDER_STATUS_FILLED" => Some(Self::Filled),
             "ORDER_STATUS_CANCELLED" => Some(Self::Cancelled),
             "ORDER_STATUS_REJECTED" => Some(Self::Rejected),
+            "ORDER_STATUS_TRIGGERED" => Some(Self::Triggered),
             _ => None,
         }
     }

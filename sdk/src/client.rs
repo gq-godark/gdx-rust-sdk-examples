@@ -1293,6 +1293,7 @@ impl GodarkClient {
         msg: &Value,
     ) -> Result<crate::types::MassQuoteAck, GodarkError> {
         let plaintext = self.decrypt_command_plaintext(msg, "mass_quote_ack")?;
+        reject_plain_ack_reply(msg, &plaintext, "mass_quote_ack")?;
         proto_bridge::parse_mass_quote_ack(&plaintext)
     }
 
@@ -1301,6 +1302,7 @@ impl GodarkClient {
         msg: &Value,
     ) -> Result<crate::types::BatchCancelAck, GodarkError> {
         let plaintext = self.decrypt_command_plaintext(msg, "batch_cancel_ack")?;
+        reject_plain_ack_reply(msg, &plaintext, "batch_cancel_ack")?;
         proto_bridge::parse_batch_cancel_ack(&plaintext)
     }
 
@@ -1309,6 +1311,7 @@ impl GodarkClient {
         msg: &Value,
     ) -> Result<crate::types::BatchModifyAck, GodarkError> {
         let plaintext = self.decrypt_command_plaintext(msg, "batch_modify_ack")?;
+        reject_plain_ack_reply(msg, &plaintext, "batch_modify_ack")?;
         match proto_bridge::parse_batch_modify_ack(&plaintext) {
             Ok(ack) => Ok(ack),
             Err(first) => {
@@ -1765,6 +1768,35 @@ impl GodarkClient {
     }
 }
 
+impl Drop for GodarkClient {
+    fn drop(&mut self) {
+        self.intentional_close.store(true, Ordering::SeqCst);
+        self.connected.store(false, Ordering::SeqCst);
+        fail_place_outcome_waiters(
+            &self.place_outcomes,
+            "client dropped while waiting for order confirmation",
+        );
+        fail_encrypted_ack_waiters(
+            &self.encrypted_ack_waiters,
+            "client dropped while waiting for encrypted command ack",
+        );
+        if let Some(h) = self.event_handle.take() {
+            h.abort();
+        }
+    }
+}
+
+impl std::fmt::Debug for GodarkClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GodarkClient")
+            .field("config", &self.config)
+            .field("account", &self.account())
+            .field("connected", &self.is_connected())
+            .field("access_token", &"<redacted>")
+            .finish_non_exhaustive()
+    }
+}
+
 fn timestamp_ns() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2184,6 +2216,39 @@ fn decode_decrypted_push(message_type: &str, plaintext: &[u8]) -> Result<Decoded
     }
 }
 
+/// A batch command answered with a plain `ack` was rejected as a whole. Its
+/// bytes are an `AckMessage`, not the batch ack, so they must not be decoded
+/// as an (empty) batch result.
+fn reject_plain_ack_reply(
+    msg: &Value,
+    plaintext: &[u8],
+    expected: &str,
+) -> Result<(), GodarkError> {
+    let message_type = msg
+        .get("message_type")
+        .and_then(|v| v.as_str())
+        .unwrap_or(expected);
+    if normalize_message_type(message_type) != "ack" {
+        return Ok(());
+    }
+    match proto_bridge::parse_node_response(plaintext)? {
+        proto_bridge::NodeResponseKind::Ack {
+            success: false,
+            error_code,
+            reject_text,
+            ..
+        } => Err(crate::order_error_code::make_order_error_from_code(
+            error_code,
+            reject_text.as_deref(),
+        )),
+        other => Err(GodarkError::Order {
+            message: format!("expected {expected}, got {other:?}"),
+            error_code: None,
+            user_message: None,
+        }),
+    }
+}
+
 fn command_waiter_message(message_type: &str) -> bool {
     let normalized = normalize_message_type(message_type);
     normalized == "get_order" || normalized.ends_with("_ack") || normalized == "ack"
@@ -2212,8 +2277,8 @@ fn normalize_message_type(message_type: &str) -> String {
 }
 
 /// Resolve a command waiter by wire or plaintext correlation.
-/// A 32-char hex id and a decimal id name the same u128. When neither key is
-/// registered and exactly one command is in flight, that waiter still completes.
+/// A 32-char hex id and a decimal id name the same u128. A reply whose keys
+/// match no waiter completes nothing, even when only one command is in flight.
 fn take_encrypted_ack_waiter(
     waiters: &mut HashMap<u128, oneshot::Sender<Value>>,
     keys: [Option<u128>; 2],
@@ -2251,7 +2316,10 @@ fn is_terminal_place_update(update: &OrderUpdate) -> bool {
             | OrderUpdateType::Cancelled
     ) || matches!(
         update.status,
-        OrderStatus::Rejected | OrderStatus::Filled | OrderStatus::Cancelled
+        OrderStatus::Rejected
+            | OrderStatus::Filled
+            | OrderStatus::Cancelled
+            | OrderStatus::Triggered
     )
 }
 
@@ -2472,6 +2540,9 @@ fn parse_cleartext_order_update(msg: &Value) -> Option<OrderUpdate> {
         avg_fill_price: json_opt_decimal(msg, "avg_fill_price"),
         trading_fee: json_opt_decimal(msg, "trading_fee"),
         realized_pnl: json_opt_decimal(msg, "realized_pnl"),
+        triggered_order_id: json_u64(msg, "triggered_order_id")
+            .filter(|id| *id != 0)
+            .map(|id| id.to_string()),
     })
 }
 
@@ -2675,6 +2746,7 @@ mod tests {
             avg_fill_price: None,
             trading_fee: None,
             realized_pnl: None,
+            triggered_order_id: None,
         };
         observe_place_order_update(&client.place_outcomes, &update);
         let got = client
@@ -2718,6 +2790,7 @@ mod tests {
                 avg_fill_price: None,
                 trading_fee: None,
                 realized_pnl: None,
+                triggered_order_id: None,
             });
         }
         fail_place_outcome_waiters(&client.place_outcomes, "disconnected while waiting");
@@ -2776,6 +2849,7 @@ mod tests {
             avg_fill_price: None,
             trading_fee: None,
             realized_pnl: None,
+            triggered_order_id: None,
         };
         assert!(!is_terminal_place_update(&base));
         for update_type in [
@@ -3329,6 +3403,228 @@ mod tests {
         assert_eq!(waiters.len(), 2);
         assert!(take_encrypted_ack_waiter(&mut waiters, [Some(2), None]).is_some());
         assert!(waiters.contains_key(&1));
+    }
+
+    fn applied_ack(correlation: u128) -> Vec<u8> {
+        use crate::generated::sequencer::v1 as sequencer;
+        use prost::Message;
+        sequencer::AckMessage {
+            sequence: 1,
+            order_id: 77,
+            correlation_id: correlation.to_le_bytes().to_vec(),
+            ack_outcome: Some(sequencer::AckOutcomeWire {
+                kind: sequencer::AckOutcomeKind::Applied as i32,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+        .encode_to_vec()
+    }
+
+    /// Seal `plaintext` as the sequencer would and wrap it in an `encrypted_push`.
+    fn sealed_push(
+        server: &crate::hpke::SealedSession,
+        account: AccountId,
+        conn_id: u64,
+        nonce: u64,
+        message_type: &str,
+        wire_corr: u128,
+        plaintext: &[u8],
+    ) -> Value {
+        let aad = proto_bridge::build_response_header_aad(
+            account.as_bytes(),
+            message_type,
+            (plaintext.len() + crate::hpke::TAG_LEN) as u32,
+            nonce,
+            0,
+            &wire_corr.to_be_bytes(),
+            0,
+            conn_id,
+        );
+        let ct = server
+            .seal_s2c(&crate::hpke::nonce_from_u64(nonce), &aad, plaintext)
+            .unwrap();
+        json!({
+            "type": "encrypted_push",
+            "message_type": message_type,
+            "nonce": nonce,
+            "conn_id": conn_id,
+            "correlation_id": format!("{wire_corr:032x}"),
+            "encrypted_body": BASE64.encode(ct),
+        })
+    }
+
+    #[tokio::test]
+    async fn late_place_ack_does_not_complete_get_order_waiter() {
+        let seq = crate::hpke::StaticKeyPair::generate().unwrap();
+        let account = AccountId::from_bytes([7; AccountId::LEN]);
+        let conn_id = 11;
+        let mut client = GodarkClient::new(test_config());
+        *client.account.lock().unwrap() = Some(account);
+        let encapped = {
+            let mut session = client.session.lock().unwrap();
+            let enc = session.setup(seq.public_key(), account, conn_id).unwrap();
+            session.establish().unwrap();
+            enc
+        };
+        let server = crate::hpke::open_session(
+            &seq,
+            &encapped,
+            &crate::hpke::info_for_conn(account, conn_id),
+        )
+        .unwrap();
+
+        let get_order_corr: u128 = 0xAAAA_0000_0000_0000_0000_0000_0000_0001;
+        let place_corr: u128 = 0xBBBB_0000_0000_0000_0000_0000_0000_0002;
+        let (tx, mut get_order_rx) = oneshot::channel();
+        client
+            .encrypted_ack_waiters
+            .lock()
+            .unwrap()
+            .insert(get_order_corr, tx);
+
+        let (event_tx, event_rx) = mpsc::channel(8);
+        client.start_event_loop(event_rx);
+
+        let late_place_ack = applied_ack(place_corr);
+        event_tx
+            .send(TransportEvent::EncryptedPush(sealed_push(
+                &server,
+                account,
+                conn_id,
+                1,
+                "ack",
+                place_corr,
+                &late_place_ack,
+            )))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            get_order_rx.try_recv().is_err(),
+            "a place ack with another correlation must not complete Get Order"
+        );
+        assert!(client
+            .encrypted_ack_waiters
+            .lock()
+            .unwrap()
+            .contains_key(&get_order_corr));
+
+        let get_order_reply = applied_ack(get_order_corr);
+        event_tx
+            .send(TransportEvent::EncryptedPush(sealed_push(
+                &server,
+                account,
+                conn_id,
+                2,
+                "ack",
+                get_order_corr,
+                &get_order_reply,
+            )))
+            .await
+            .unwrap();
+        let delivered = tokio::time::timeout(Duration::from_secs(1), get_order_rx)
+            .await
+            .expect("matching correlation completes the waiter")
+            .expect("sender kept");
+        assert_eq!(delivered["nonce"].as_u64(), Some(2));
+    }
+
+    #[test]
+    fn ws_batch_ops_reject_a_non_applied_plain_ack() {
+        use crate::generated::sequencer::v1 as sequencer;
+        use prost::Message;
+
+        let client = GodarkClient::new(test_config());
+        let ack = sequencer::AckMessage {
+            sequence: 3,
+            correlation_id: vec![1; 16],
+            reject_text: Some("price too far from oracle".into()),
+            ack_outcome: Some(sequencer::AckOutcomeWire {
+                kind: sequencer::AckOutcomeKind::Applied as i32,
+                business_error_code: Some(2011),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+        .encode_to_vec();
+        let reply = json!({
+            "type": "encrypted_push",
+            "message_type": "ack",
+            "_decrypted_plaintext": BASE64.encode(&ack),
+        });
+        let errors = [
+            client.parse_mass_quote_response(&reply).unwrap_err(),
+            client.parse_batch_cancel_response(&reply).unwrap_err(),
+            client.parse_batch_modify_response(&reply).unwrap_err(),
+        ];
+        for err in errors {
+            assert!(err.to_string().contains("oracle"), "{err:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn dropping_client_frees_pending_waiters() {
+        let client = GodarkClient::new(test_config());
+        let (_token, place_rx) = client.register_place_outcome_waiter().unwrap();
+        let (tx, command_rx) = oneshot::channel();
+        client.encrypted_ack_waiters.lock().unwrap().insert(9, tx);
+        drop(client);
+        let place = tokio::time::timeout(Duration::from_secs(1), place_rx)
+            .await
+            .expect("place waiter must not hang");
+        assert!(matches!(place, Ok(Err(GodarkError::Connection(_)))));
+        let command = tokio::time::timeout(Duration::from_secs(1), command_rx)
+            .await
+            .expect("command waiter must not hang");
+        assert!(command.is_err(), "command sender must be dropped");
+    }
+
+    #[test]
+    fn debug_output_redacts_secrets() {
+        let config = GodarkClient::builder()
+            .api_key_id("gdk_00112233445566778899aabbccddeeff")
+            .api_secret("super-secret-value")
+            .passphrase("pass-phrase-value")
+            .build()
+            .unwrap();
+        let client = GodarkClient::new(config.clone());
+        *client.access_token.lock().unwrap() = Some("jwt-token-value".into());
+        for rendered in [format!("{config:?}"), format!("{client:?}")] {
+            for secret in ["super-secret-value", "pass-phrase-value", "jwt-token-value"] {
+                assert!(!rendered.contains(secret), "{secret} leaked: {rendered}");
+            }
+            assert!(rendered.contains("gdk_00112233445566778899aabbccddeeff"));
+        }
+        let builder = GodarkClient::builder()
+            .api_key("legacy-token-value")
+            .api_secret("super-secret-value");
+        let rendered = format!("{builder:?}");
+        assert!(!rendered.contains("legacy-token-value"), "{rendered}");
+        assert!(!rendered.contains("super-secret-value"), "{rendered}");
+        let legacy = GodarkClient::builder()
+            .api_key("legacy-token-value")
+            .build()
+            .unwrap();
+        assert!(!format!("{legacy:?}").contains("legacy-token-value"));
+    }
+
+    #[tokio::test]
+    async fn get_order_by_client_id_validates_before_network() {
+        let client = GodarkClient::new(test_config());
+        for bad in ["   ", &"a".repeat(65), "bad id!"] {
+            assert!(
+                matches!(
+                    client.get_order_by_client_id(bad).await,
+                    Err(GodarkError::InvalidInput(_))
+                ),
+                "{bad:?} must fail validation"
+            );
+        }
+        assert!(matches!(
+            client.get_order_by_client_id("bot-1").await,
+            Err(GodarkError::Connection(_))
+        ));
     }
 
     #[test]

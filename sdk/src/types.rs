@@ -303,6 +303,9 @@ pub struct OrderUpdate {
     /// Realized PnL, exact decimal string. Absent when the fill did not realize PnL.
     #[serde(default)]
     pub realized_pnl: Option<String>,
+    /// Child venue id when a stop parent becomes `TRIGGERED`.
+    #[serde(default)]
+    pub triggered_order_id: Option<String>,
 }
 
 /// Authenticated user profile (`GET /api/v1/auth/me`, session JWT only).
@@ -573,6 +576,7 @@ mod tests {
             avg_fill_price: Some("68043.125".to_string()),
             trading_fee: Some("-0.125".to_string()),
             realized_pnl: Some("12.50".to_string()),
+            triggered_order_id: None,
         };
         assert_eq!(u.order_id, "o1");
         assert_eq!(u.account, AccountId::default());
@@ -634,6 +638,7 @@ mod tests {
             avg_fill_price: None,
             trading_fee: None,
             realized_pnl: None,
+            triggered_order_id: None,
         };
         let _ = ou.clone();
         let _ = format!("{:?}", ou);

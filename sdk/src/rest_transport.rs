@@ -69,6 +69,16 @@ impl RestSigner {
     }
 }
 
+impl std::fmt::Debug for RestSigner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RestSigner")
+            .field("key_id", &self.key_id)
+            .field("passphrase", &"<redacted>")
+            .field("signing_key", &"<redacted>")
+            .finish()
+    }
+}
+
 /// Base64 HMAC-SHA256 over `{timestamp_ms}{METHOD}{path}{body}`.
 ///
 /// `path` is the path the client requests, including the query string.

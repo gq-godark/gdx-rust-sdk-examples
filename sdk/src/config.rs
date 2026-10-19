@@ -82,7 +82,7 @@ impl Environment {
 }
 
 /// Tunable WebSocket transport (TLS verify, headers, timeouts).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TransportConfig {
     /// When `true`, accept invalid TLS certificates (dev only; not for production).
     pub tls_skip_verify: bool,
@@ -114,7 +114,7 @@ impl Default for TransportConfig {
 ///
 /// Construct via [`GodarkConfigBuilder`]. New fields are `pub(crate)` so
 /// external struct-literal construction is not required to keep pace.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct GodarkConfig {
     /// Legacy opaque WebSocket login token (`api_key`). Empty when using
@@ -148,6 +148,78 @@ pub struct GodarkConfig {
     pub(crate) passphrase: Option<String>,
     /// Per-`symbol_id` price/quantity decimal scales (from instruments).
     pub(crate) instrument_decimals: HashMap<u64, InstrumentDecimals>,
+}
+
+/// `Debug` placeholder for a secret: shows whether it is set, never its value.
+pub(crate) fn redact(secret: &Option<String>) -> Option<&'static str> {
+    secret.as_ref().map(|_| "<redacted>")
+}
+
+impl std::fmt::Debug for TransportConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Header values can carry credentials; show names only.
+        let mut header_names: Vec<&str> = self.extra_headers.keys().map(String::as_str).collect();
+        header_names.sort_unstable();
+        f.debug_struct("TransportConfig")
+            .field("tls_skip_verify", &self.tls_skip_verify)
+            .field("extra_headers", &header_names)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("command_timeout", &self.command_timeout)
+            .field("stale_timeout", &self.stale_timeout)
+            .field("heartbeat_interval", &self.heartbeat_interval)
+            .field("missed_heartbeat_limit", &self.missed_heartbeat_limit)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for GodarkConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let auth_token = (!self.auth_token.is_empty()).then_some("<redacted>");
+        f.debug_struct("GodarkConfig")
+            .field("auth_token", &auth_token)
+            .field("base_url", &self.base_url)
+            .field("auto_reconnect", &self.auto_reconnect)
+            .field("symbol_map", &self.symbol_map)
+            .field("transport", &self.transport)
+            .field("account", &self.account)
+            .field(
+                "hpke_static_public_key_hex",
+                &self.hpke_static_public_key_hex,
+            )
+            .field(
+                "place_order_terminal_timeout",
+                &self.place_order_terminal_timeout,
+            )
+            .field("explicit_symbol_map", &self.explicit_symbol_map)
+            .field("api_key_id", &self.api_key_id)
+            .field("api_secret", &redact(&self.api_secret))
+            .field("passphrase", &redact(&self.passphrase))
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for GodarkConfigBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GodarkConfigBuilder")
+            .field("api_key", &redact(&self.api_key))
+            .field("api_key_id", &self.api_key_id)
+            .field("api_secret", &redact(&self.api_secret))
+            .field("passphrase", &redact(&self.passphrase))
+            .field("base_url", &self.base_url)
+            .field("environment", &self.environment)
+            .field("auto_reconnect", &self.auto_reconnect)
+            .field("transport", &self.transport)
+            .field("account_input", &self.account_input)
+            .field(
+                "hpke_static_public_key_hex",
+                &self.hpke_static_public_key_hex,
+            )
+            .field(
+                "place_order_terminal_timeout",
+                &self.place_order_terminal_timeout,
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 impl GodarkConfig {

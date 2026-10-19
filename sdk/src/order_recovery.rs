@@ -131,7 +131,12 @@ mod tests {
         let unknown = recover_unconfirmed_place(
             Some("bot-1"),
             GodarkError::Timeout("ack".into()),
-            || async { Err(GodarkError::Http { status: 503, body: String::new() }) },
+            || async {
+                Err(GodarkError::Http {
+                    status: 503,
+                    body: String::new(),
+                })
+            },
         )
         .await
         .expect_err("query failed");
@@ -181,5 +186,54 @@ mod tests {
         .await
         .expect_err("rejected row");
         assert!(matches!(rejected_recovery, GodarkError::Order { .. }));
+    }
+
+    #[test]
+    fn status_classifier_table() {
+        let http = |status| GodarkError::Http {
+            status,
+            body: String::new(),
+        };
+        for status in [408, 500, 502, 503, 504] {
+            assert!(outcome_is_unconfirmed(&http(status)), "{status} is unknown");
+        }
+        for status in [400, 401, 403, 404] {
+            assert!(
+                !outcome_is_unconfirmed(&http(status)),
+                "{status} is definitive"
+            );
+        }
+        assert!(outcome_is_unconfirmed(&GodarkError::Connection(
+            "error sending request: connection refused".into()
+        )));
+        assert!(outcome_is_unconfirmed(&GodarkError::Timeout("ack".into())));
+        assert!(outcome_is_unconfirmed(&GodarkError::WebSocket(
+            tokio_tungstenite::tungstenite::Error::ConnectionClosed
+        )));
+        assert!(!outcome_is_unconfirmed(&GodarkError::InvalidInput(
+            "bad".into()
+        )));
+        assert!(!outcome_is_unconfirmed(&GodarkError::Authentication(
+            "REST code=1410 rejected".into()
+        )));
+    }
+
+    #[tokio::test]
+    async fn triggered_row_is_a_placed_order() {
+        let mut triggered = row("42");
+        triggered.order_status = OrderStatus::Triggered;
+        triggered.triggered_order_id = Some("43".into());
+        let ack = recover_unconfirmed_place(
+            Some("bot-1"),
+            GodarkError::Http {
+                status: 408,
+                body: String::new(),
+            },
+            || async { Ok(triggered) },
+        )
+        .await
+        .expect("triggered parent is placed");
+        assert_eq!(ack.order_id, "42");
+        assert!(ack.success);
     }
 }

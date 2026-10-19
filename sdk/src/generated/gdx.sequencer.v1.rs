@@ -193,6 +193,14 @@ pub struct GetAccountRequest {
     pub correlation_id: ::prost::alloc::vec::Vec<u8>,
 }
 /// Control-plane get-by-id. No MPC. Same hop as GetAccount.
+///
+/// Exactly one of `order_id` and `client_order_id`. Both set, or neither,
+/// is invalid. `client_order_id` is 1–64 characters, charset
+/// `\[A-Za-z0-9_-\]`, and a present-but-blank (whitespace) value is rejected
+/// as invalid attributes — it is not treated as absent. The sequencer keeps
+/// the mapping for 24 h after the order is terminal. A duplicate place with
+/// the same (account, client_order_id) returns the original order, or the
+/// original admission rejection, and does not create a second order.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct GetOrderRequest {
     #[prost(bytes = "vec", tag = "1")]
@@ -273,6 +281,9 @@ pub struct OrderRow {
     /// Bot client id echoed from place, when the order had one.
     #[prost(string, optional, tag = "31")]
     pub client_order_id: ::core::option::Option<::prost::alloc::string::String>,
+    /// Set on a TRIGGERED stop parent: venue id of the spawned child.
+    #[prost(uint64, optional, tag = "32")]
+    pub triggered_order_id: ::core::option::Option<u64>,
 }
 /// Present only when the caller owns the order. Unknown ids and other
 /// accounts are the same OrderNotFound; this reply is not sent for those.
@@ -509,9 +520,10 @@ pub struct PlaceOrderInput {
     /// Exclusive with quantity. Sequencer: qty = notional / price, truncated.
     #[prost(string, optional, tag = "29")]
     pub quote_notional: ::core::option::Option<::prost::alloc::string::String>,
-    /// Bot-generated client id. Encrypted with the place body. The sequencer
-    /// maps (account, client_order_id) to the venue order id while that order
-    /// is live. A second live place with the same pair returns the original.
+    /// Bot-generated client id. Encrypted with the place body. 1–64 chars,
+    /// charset `\[A-Za-z0-9_-\]`. Present-but-blank is rejected. Held 24 h after
+    /// terminal. A second place with the same (account, id) returns the
+    /// original order or the original admission rejection.
     #[prost(string, optional, tag = "30")]
     pub client_order_id: ::core::option::Option<::prost::alloc::string::String>,
 }
@@ -1329,6 +1341,9 @@ pub struct OrderUpdateMessage {
     /// Close attribution on a terminal fill. Mirrors OrderHistoryRow.close_reason.
     #[prost(enumeration = "super::super::common::v1::CloseReason", optional, tag = "30")]
     pub close_reason: ::core::option::Option<i32>,
+    /// Set when a stop parent becomes TRIGGERED: venue id of the child.
+    #[prost(uint64, optional, tag = "31")]
+    pub triggered_order_id: ::core::option::Option<u64>,
 }
 /// One position inside a `PositionsSnapshot` batch. All decimal fields
 /// are rendered at the sequencer's configured `decimal_places`; PnL /

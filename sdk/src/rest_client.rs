@@ -376,6 +376,40 @@ impl Default for GodarkRestClientBuilder {
     }
 }
 
+impl std::fmt::Debug for GodarkRestClientBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::config::redact;
+        f.debug_struct("GodarkRestClientBuilder")
+            .field("api_key", &redact(&self.api_key))
+            .field("api_key_id", &self.api_key_id)
+            .field("api_secret", &redact(&self.api_secret))
+            .field("passphrase", &redact(&self.passphrase))
+            .field("rest_base_url", &self.rest_base_url)
+            .field("environment", &self.environment)
+            .field("account_input", &self.account_input)
+            .field(
+                "hpke_static_public_key_hex",
+                &self.hpke_static_public_key_hex,
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for GodarkRestClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GodarkRestClient")
+            .field("rest_base_url", &self.rest_base_url)
+            .field("account", &self.account)
+            .field("connected", &self.connected)
+            .field("signer", &self.signer)
+            .field(
+                "hpke_static_public_key_hex",
+                &self.hpke_static_public_key_hex,
+            )
+            .finish_non_exhaustive()
+    }
+}
+
 /// REST trading orchestrator. Encrypts every order client-side; the edge only forwards.
 pub struct GodarkRestClient {
     http: RestTransport,
@@ -584,14 +618,26 @@ impl GodarkRestClient {
         Ok(ack)
     }
 
-    /// Get Order by client id, then cancel the returned venue order id.
+    /// Get Order by client id, then cancel that venue order on the row's symbol.
+    /// Terminal rows are not cancelled.
     pub async fn cancel_order_by_client_id(
         &mut self,
         client_order_id: &str,
         symbol: &str,
     ) -> Result<OrderAck, GodarkError> {
         let row = self.get_order_by_client_id(client_order_id).await?;
-        self.cancel_order(&row.order_id, symbol).await
+        if is_terminal_status(row.order_status) {
+            return Err(GodarkError::InvalidInput(
+                "cannot cancel a terminal order".into(),
+            ));
+        }
+        let symbol = self
+            .symbol_map
+            .iter()
+            .find(|(_, id)| **id == row.symbol_id)
+            .map(|(name, _)| name.clone())
+            .unwrap_or_else(|| symbol.to_string());
+        self.cancel_order(&row.order_id, &symbol).await
     }
 
     pub async fn modify_order(
@@ -640,10 +686,9 @@ impl GodarkRestClient {
 
     /// Private Get Order by bot client id (`order_id` unset).
     pub async fn get_order_by_client_id(&mut self, coid: &str) -> Result<OrderRow, GodarkError> {
-        if coid.trim().is_empty() {
-            return Err(GodarkError::InvalidInput("client_order_id is empty".into()));
-        }
-        self.query_order(0, Some(coid)).await
+        let id = proto_bridge::normalize_client_order_id(Some(coid))?
+            .ok_or_else(|| GodarkError::InvalidInput("client_order_id is empty".into()))?;
+        self.query_order(0, Some(&id)).await
     }
 
     async fn query_order(
@@ -898,7 +943,7 @@ impl GodarkRestClient {
         ))
     }
 
-    /// Poll [`Self::get_order`] until status is filled, cancelled, or rejected.
+    /// Poll [`Self::get_order`] until status is filled, cancelled, rejected, or triggered.
     pub async fn await_terminal_status(
         &mut self,
         order_id: &str,
@@ -907,10 +952,7 @@ impl GodarkRestClient {
         let deadline = Instant::now() + timeout;
         loop {
             let row = self.get_order(order_id).await?;
-            if matches!(
-                row.order_status,
-                OrderStatus::Filled | OrderStatus::Cancelled | OrderStatus::Rejected
-            ) {
+            if is_terminal_status(row.order_status) {
                 return Ok(row);
             }
             if Instant::now() >= deadline {
@@ -1188,6 +1230,16 @@ fn parse_order_ack(v: &Value) -> Result<OrderAck, GodarkError> {
         error_code: None,
         error: None,
     })
+}
+
+fn is_terminal_status(status: OrderStatus) -> bool {
+    matches!(
+        status,
+        OrderStatus::Filled
+            | OrderStatus::Cancelled
+            | OrderStatus::Rejected
+            | OrderStatus::Triggered
+    )
 }
 
 fn timestamp_ns() -> u64 {
