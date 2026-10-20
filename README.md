@@ -146,7 +146,7 @@ order. Environment **names** (values live in `.env`):
 
 1. **Install** — `cargo build --release --examples` from a clone or unzipped bundle.
 2. **REST auth** — each protected request is Ed25519 signed
-   (`API-Key`, `API-Signature`, `API-Timestamp`, `API-Signature`). There is
+   (`API-Key`, `API-Timestamp`, and `API-Signature`). There is
    no `POST /api/v1/auth/token`. The edge does not return the account; set
    `GODARK_ACCOUNT` (local stack `4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`).
    `GET /api/v1/time`, `/instruments`, and `/rate-limits` stay unsigned.

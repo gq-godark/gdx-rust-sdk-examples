@@ -97,7 +97,7 @@ Environment names only (values stay in `.env`): `GODARK_API_KEY_ID`,
 `GODARK_REST_URL`, `GDX_HPKE_STATIC_PUBLIC_KEY`, `GODARK_ACCOUNT`.
 
 1. **REST auth.** Each protected request is Ed25519 signed
-   (`API-Key`, `API-Signature`, `API-Timestamp`, `API-Signature`).
+   (`API-Key`, `API-Timestamp`, and `API-Signature`).
    There is no `POST /api/v1/auth/token`. Set `GODARK_ACCOUNT`
    (local stack `4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`).
    `GET /api/v1/time`, `/instruments`, and `/rate-limits` stay unsigned.
