@@ -11,8 +11,7 @@
 //!
 //! Reads credentials from `.env` (or the OS environment):
 //!   GODARK_API_KEY_ID=gdk_...
-//!   GODARK_API_SECRET=...
-//!   GODARK_PASSPHRASE=...
+//!   GODARK_PRIVATE_KEY_PATH=./api-key.pem   (or GODARK_PRIVATE_KEY=<PEM text>)
 //!   # GODARK_EDGE_URL=...   (optional; default Environment::Testnet)
 
 use godark::{Confirmation, Environment, GodarkClient, GodarkError, OrderType, Side, TimeInForce};
@@ -32,29 +31,11 @@ async fn main() -> Result<(), GodarkError> {
     if let Some(base_url) = dotenv::env_first(&["GODARK_EDGE_URL", "GDX_EDGE_URL"]) {
         builder = builder.base_url(dotenv::edge_ws_url(&base_url));
     }
-    if let Some(legacy) = dotenv::env_first(&["GODARK_API_KEY", "GDX_API_KEY"]) {
-        builder = builder.api_key(legacy);
-        if let Some(account) = dotenv::env_first(&["GODARK_ACCOUNT", "GDX_ACCOUNT"]) {
-            builder = builder.account(account);
-        }
-    } else {
-        let api_key_id =
-            dotenv::env_first(&["GODARK_API_KEY_ID", "GDX_API_KEY_ID"]).ok_or_else(|| {
-                GodarkError::Config("Set GODARK_API_KEY_ID or legacy GODARK_API_KEY".into())
-            })?;
-        let api_secret =
-            dotenv::env_first(&["GODARK_API_SECRET", "GDX_API_SECRET"]).ok_or_else(|| {
-                GodarkError::Config("Set GODARK_API_SECRET or legacy GODARK_API_KEY".into())
-            })?;
-        let passphrase =
-            dotenv::env_first(&["GODARK_PASSPHRASE", "GDX_PASSPHRASE"]).ok_or_else(|| {
-                GodarkError::Config("Set GODARK_PASSPHRASE or legacy GODARK_API_KEY".into())
-            })?;
-        builder = builder
-            .api_key_id(api_key_id)
-            .api_secret(api_secret)
-            .passphrase(passphrase);
+    if let Some(account) = dotenv::env_first(&["GODARK_ACCOUNT", "GDX_ACCOUNT"]) {
+        builder = builder.account(account);
     }
+    let (api_key_id, private_key) = dotenv::api_key_credentials()?;
+    builder = builder.api_key_id(api_key_id).private_key(private_key);
     let config = builder.build()?;
 
     let mut rest = live_mark::connect_rest().await?;

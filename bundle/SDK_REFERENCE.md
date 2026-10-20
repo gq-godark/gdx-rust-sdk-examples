@@ -55,7 +55,6 @@ let config = GodarkClient::builder()
     .environment(Environment::Testnet)
     .api_key_id(std::env::var("GODARK_API_KEY_ID")?)
     .private_key(std::env::var("GODARK_PRIVATE_KEY")?)
-    .passphrase(std::env::var("GODARK_PRIVATE_KEY")?)
     .build()?;
 
 let mut client = GodarkClient::new(config);
@@ -65,7 +64,7 @@ println!("account={}", client.account().expect("account after connect"));
 
 `connect()` signs `GET /ws/v1` with Ed25519 (empty body) and sends
 `api_key`, timestamp, and signature. It does not mint a REST
-access token and does not send `key_id:secret:passphrase`.
+access token. There is no secret or passphrase.
 
 Channels: `orders`, `positions`, `volume`, `open_interest`, `funding_rate`.
 No `trades` or L2 channel on `/ws/v1`. Take
@@ -91,9 +90,9 @@ Take each single-consumer receiver before `connect()`:
 - `take_error_receiver()`
 - `take_reconnect_receiver()`
 
-`BalanceUpdate` is the collateral-balance stream. `AccountMarginUpdate`
-contains the canonical `account` separately from its optional margin
-`summary`.
+`BalanceUpdate` is the collateral-balance stream. `AccountSummaryUpdate`
+(alias `AccountMarginUpdate`) contains the canonical `account` separately
+from its optional `AccountSummary`. A `null` summary means unknown, not zero.
 
 WebSocket commands:
 
@@ -140,7 +139,6 @@ let mut client = GodarkRestClient::builder()
     .environment(Environment::Testnet)
     .api_key_id(std::env::var("GODARK_API_KEY_ID")?)
     .private_key(std::env::var("GODARK_PRIVATE_KEY")?)
-    .passphrase(std::env::var("GODARK_PRIVATE_KEY")?)
     .account(std::env::var("GODARK_ACCOUNT")?)
     .build()?;
 
@@ -168,7 +166,7 @@ Encrypted REST methods:
 | `update_leverage(...)` | Update per-symbol leverage |
 | `get_open_orders()` | Typed `OpenOrdersSnapshot` |
 | `get_positions()` | Typed `PositionsSnapshot` |
-| `get_account()` | Typed `AccountMarginUpdate` |
+| `get_account()` | Typed `AccountSummaryUpdate` |
 | `mass_quote(...)` | 1–20 quote legs |
 | `batch_cancel(...)` | 1–20 order ids |
 | `batch_modify(...)` | 1–20 post-only amendments |
@@ -209,7 +207,8 @@ Do not infer SDK support merely because an edge route exists.
   `trading_fee` is a maker rebate), `OrderStatus`, `OrderUpdateType`,
   `CancelReason`
 - Positions/account: `PositionRow`, `PositionsSnapshot`, `BalanceUpdate`,
-  `AccountMarginUpdate`, `AccountMarginSummary`, `LeverageSettings`
+  `AccountSummaryUpdate`, `AccountSummary` (aliases `AccountMarginUpdate`,
+  `AccountMarginSummary`), `LeverageSettings`
 - Batch/MM: `MassQuoteLegInput`, `MassQuoteAck`, `BatchCancelAck`,
   `BatchModifyLegInput`, `BatchModifyAck`, `CountAck`, `TpslAck`
 - Enums: `Side`, `OrderType`, `TimeInForce`, `StpMode`

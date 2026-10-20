@@ -26,7 +26,7 @@ serialized as a Solana-style base58 string.
   `4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`. WebSocket login still prefers
   the account in the login reply, then this value.
 - `GodarkRestClient::get_account()` is not an identity accessor. It performs an
-  encrypted account-margin snapshot request and returns `AccountMarginUpdate`.
+  encrypted account-margin snapshot request and returns `AccountSummaryUpdate`.
 - `GodarkRestClient::get_me()` is not available. `/api/v1/auth/me` requires a
   browser session cookie, and this SDK does not send one. Use
   `client.account()` for the account you set at connect.
@@ -45,7 +45,8 @@ API key-pair authentication requires:
 
 The builders also accept the corresponding values directly. A legacy
 single-token `.api_key(...)` mode exists for local/static-key setups and must
-not be combined with a passphrase.
+not be combined with `api_key_id` / `private_key`. Current edges treat it
+as a browser-session token, not an API key.
 
 Useful overrides:
 
@@ -71,7 +72,6 @@ let config = GodarkClient::builder()
     .environment(Environment::Testnet)
     .api_key_id(std::env::var("GODARK_API_KEY_ID")?)
     .private_key(std::env::var("GODARK_PRIVATE_KEY")?)
-    .passphrase(std::env::var("GODARK_PRIVATE_KEY")?)
     .build()?;
 
 let mut client = GodarkClient::new(config);
@@ -79,9 +79,9 @@ client.connect().await?;
 println!("account={}", client.account().expect("account after connect"));
 ```
 
-`connect()` signs the websocket login with the API key id, secret, and
-passphrase (Ed25519 of `{timestamp}GET/ws/v1`). A legacy `.api_key(...)`
-token is sent only when the key triple is absent.
+`connect()` signs the websocket login with the Ed25519 private key
+(PKCS#8 PEM text or a path) over `{timestamp}GET/ws/v1`. A legacy
+`.api_key(...)` token is sent only when no key id is set.
 
 ### Channels
 
@@ -117,9 +117,9 @@ Take each receiver before `connect()`; each receiver is single-consumer:
 - `take_error_receiver()`
 - `take_reconnect_receiver()`
 
-`BalanceUpdate` is the collateral-balance stream. `AccountMarginUpdate`
-contains the canonical `account` separately from its optional margin
-`summary`. `PositionsSnapshot` is the authoritative positions collection.
+`BalanceUpdate` is the collateral-balance stream. `AccountSummaryUpdate`
+(alias `AccountMarginUpdate`) contains the canonical `account` separately
+from its optional `AccountSummary`. A `null` summary means unknown, not zero. `PositionsSnapshot` is the authoritative positions collection.
 
 ### WebSocket commands
 
@@ -177,7 +177,6 @@ let mut client = GodarkRestClient::builder()
     .environment(Environment::Testnet)
     .api_key_id(std::env::var("GODARK_API_KEY_ID")?)
     .private_key(std::env::var("GODARK_PRIVATE_KEY")?)
-    .passphrase(std::env::var("GODARK_PRIVATE_KEY")?)
     .account(std::env::var("GODARK_ACCOUNT")?)
     .build()?;
 
@@ -206,7 +205,7 @@ let account_margin = client.get_account().await?;
 | `update_leverage(...)` | `POST /api/v1/leverage` |
 | `get_open_orders()` | `POST /api/v1/openOrders` → `OpenOrdersSnapshot` |
 | `get_positions()` | `POST /api/v1/positions` → `PositionsSnapshot` |
-| `get_account()` | `POST /api/v1/account` → `AccountMarginUpdate` |
+| `get_account()` | `POST /api/v1/account` → `AccountSummaryUpdate` |
 | `mass_quote(...)` | `POST /api/v1/orders/massQuote`, 1–20 legs |
 | `batch_cancel(...)` | Encrypted batch command, 1–20 ids |
 | `batch_modify(...)` | Encrypted post-only batch amend, 1–20 legs |
@@ -256,8 +255,9 @@ Do not infer SDK support merely because an edge route exists.
   `trading_fee` is a maker rebate), `OrderStatus`, `OrderUpdateType`,
   `CancelReason`
 - Positions/account: `PositionRow`, `PositionsSnapshot`,
-  `PositionsSnapshotSource`, `BalanceUpdate`, `AccountMarginUpdate`,
-  `AccountMarginSummary`, `LeverageSettings`
+  `PositionsSnapshotSource`, `BalanceUpdate`, `AccountSummaryUpdate`,
+  `AccountSummary` (aliases `AccountMarginUpdate`, `AccountMarginSummary`),
+  `LeverageSettings`
 - Batch/MM: `MassQuoteLegInput`, `MassQuoteAck`, `BatchCancelAck`,
   `BatchModifyLegInput`, `BatchModifyAck`, `CountAck`, `TpslAck`
 - Enums: `Side`, `OrderType`, `TimeInForce`, `StpMode`

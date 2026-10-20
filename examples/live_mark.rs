@@ -82,22 +82,11 @@ pub fn rest_from_env() -> Result<GodarkRestClient, GodarkError> {
     } else if local {
         builder = builder.account("4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM");
     }
-    if crate::dotenv::env_first(&["GODARK_API_KEY", "GDX_API_KEY"]).is_some() {
-        return Err(GodarkError::Config(
-            "legacy GODARK_API_KEY cannot sign REST; set GODARK_API_KEY_ID, GODARK_API_SECRET, and GODARK_PASSPHRASE"
-                .into(),
-        ));
-    }
-    let api_key_id = crate::dotenv::env_first(&["GODARK_API_KEY_ID", "GDX_API_KEY_ID"])
-        .ok_or_else(|| GodarkError::Config("Set GODARK_API_KEY_ID or GDX_API_KEY_ID".into()))?;
-    let api_secret = crate::dotenv::env_first(&["GODARK_API_SECRET", "GDX_API_SECRET"])
-        .ok_or_else(|| GodarkError::Config("Set GODARK_API_SECRET or GDX_API_SECRET".into()))?;
-    let passphrase = crate::dotenv::env_first(&["GODARK_PASSPHRASE", "GDX_PASSPHRASE"])
-        .ok_or_else(|| GodarkError::Config("Set GODARK_PASSPHRASE or GDX_PASSPHRASE".into()))?;
+    // REST signs every request with the API key's Ed25519 private key.
+    let (api_key_id, private_key) = crate::dotenv::api_key_credentials()?;
     builder
         .api_key_id(api_key_id)
-        .api_secret(api_secret)
-        .passphrase(passphrase)
+        .private_key(private_key)
         .build()
 }
 

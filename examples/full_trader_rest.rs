@@ -31,8 +31,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let account = client.get_account().await?;
     if let Some(s) = account.summary {
         println!(
-            "account free_collateral={} total_collateral={}",
-            s.free_collateral, s.total_collateral
+            "account equity={} available={} cash_balance={}",
+            s.equity, s.available, s.cash_balance
         );
     }
 
@@ -59,7 +59,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             false,
             None,
             None,
-            Some("sdk-rust-rest-demo".into()),
+            // A client id stays locked for 24 h, so each run needs its own.
+            Some(format!(
+                "sdk-rust-rest-demo-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)?
+                    .as_millis()
+            )),
             live_mark::post_only(),
         )
         .await?;

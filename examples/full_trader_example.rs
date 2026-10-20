@@ -40,7 +40,6 @@ async fn main() {
     println!("{sep}");
     println!("This sample places post-only LIMIT orders only");
 
-    let legacy_key = dotenv::env_first(&["GODARK_API_KEY", "GDX_API_KEY"]);
     let edge_override = dotenv::env_first(&["GODARK_EDGE_URL", "GDX_EDGE_URL"]);
     println!(
         "Endpoint: {}",
@@ -64,40 +63,20 @@ async fn main() {
     let mut builder = GodarkClient::builder()
         .environment(Environment::Testnet)
         .transport(transport);
-    if let Some(legacy) = legacy_key {
-        builder = builder.api_key(legacy);
-        if let Some(account) = dotenv::env_first(&["GODARK_ACCOUNT", "GDX_ACCOUNT"]) {
-            builder = builder.account(account);
+    if let Some(account) = dotenv::env_first(&["GODARK_ACCOUNT", "GDX_ACCOUNT"]) {
+        builder = builder.account(account);
+    }
+    match dotenv::api_key_credentials() {
+        Ok((api_key_id, private_key)) => {
+            builder = builder.api_key_id(api_key_id).private_key(private_key);
         }
-    } else {
-        let Some(api_key_id) = dotenv::env_first(&["GODARK_API_KEY_ID", "GDX_API_KEY_ID"]) else {
-            eprintln!(
-                "Missing credentials. Set GODARK_API_KEY_ID/GODARK_API_SECRET/GODARK_PASSPHRASE \
-                 or legacy GODARK_API_KEY for localnet."
-            );
+        Err(e) => {
+            eprintln!("Missing credentials: {e}");
             std::process::exit(1);
-        };
-        let Some(api_secret) = dotenv::env_first(&["GODARK_API_SECRET", "GDX_API_SECRET"]) else {
-            eprintln!(
-                "Missing credentials. Set GODARK_API_KEY_ID/GODARK_API_SECRET/GODARK_PASSPHRASE \
-                 or legacy GODARK_API_KEY for localnet."
-            );
-            std::process::exit(1);
-        };
-        let Some(passphrase) = dotenv::env_first(&["GODARK_PASSPHRASE", "GDX_PASSPHRASE"]) else {
-            eprintln!(
-                "Missing credentials. Set GODARK_PASSPHRASE \
-                 or legacy GODARK_API_KEY for localnet."
-            );
-            std::process::exit(1);
-        };
-        builder = builder
-            .api_key_id(api_key_id)
-            .api_secret(api_secret)
-            .passphrase(passphrase);
+        }
     }
     if let Some(base_url) = edge_override.as_deref() {
-        builder = builder.base_url(dotenv::edge_ws_url(&base_url));
+        builder = builder.base_url(dotenv::edge_ws_url(base_url));
     }
     let config = match builder.build() {
         Ok(c) => c,
@@ -472,17 +451,17 @@ async fn main() {
     while let Ok(a) = account_margin_rx.try_recv() {
         margin_count += 1;
         println!(
-            "MARGIN account={}  ts={}  isolated_margin={}  cross_im={}",
+            "SUMMARY account={}  ts={}  as_of_tx={}  {}",
             a.account,
             a.server_timestamp,
-            a.summary
-                .as_ref()
-                .map(|s| s.isolated_margin.as_str())
-                .unwrap_or(""),
-            a.summary
-                .as_ref()
-                .map(|s| s.cross_im.as_str())
-                .unwrap_or("")
+            a.as_of_tx,
+            a.summary.as_ref().map_or_else(
+                || "summary unknown".to_string(),
+                |s| format!(
+                    "equity={} available={} initial_margin={} maintenance_margin={}",
+                    s.equity, s.available, s.initial_margin, s.maintenance_margin
+                )
+            )
         );
     }
     let mut funding_count = 0usize;

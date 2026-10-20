@@ -82,7 +82,7 @@ pub fn load_dotenv() {
             .map(|(k, _)| k)
             .collect()
     });
-    // Parse `.env` ourselves so `$` in passphrases is not interpolated (dotenvy does).
+    // Parse `.env` ourselves so `$` in values is not interpolated (dotenvy does).
     let text = std::fs::read_to_string(".env").unwrap_or_default();
     for raw in text.lines() {
         let line = raw.trim();
@@ -107,6 +107,27 @@ pub fn load_dotenv() {
             std::env::set_var(key, &val);
         }
     }
+}
+
+/// The API key's PKCS#8 PEM: `GODARK_PRIVATE_KEY` (PEM text, or a path), then
+/// `GODARK_PRIVATE_KEY_PATH`. A `.env` line cannot hold a multi-line PEM, so
+/// `\n` escapes in the PEM text become newlines.
+pub fn private_key() -> Option<String> {
+    env_first(&["GODARK_PRIVATE_KEY", "GDX_PRIVATE_KEY"])
+        .map(|v| v.replace("\\n", "\n"))
+        .or_else(|| env_first(&["GODARK_PRIVATE_KEY_PATH", "GDX_PRIVATE_KEY_PATH"]))
+}
+
+/// API key id and private key (PEM text or path) from the environment.
+pub fn api_key_credentials() -> Result<(String, String), GodarkError> {
+    let id = env_first(&["GODARK_API_KEY_ID", "GDX_API_KEY_ID"])
+        .ok_or_else(|| GodarkError::Config("Set GODARK_API_KEY_ID".into()))?;
+    let key = private_key().ok_or_else(|| {
+        GodarkError::Config(
+            "Set GODARK_PRIVATE_KEY (PEM) or GODARK_PRIVATE_KEY_PATH (path to the PEM file)".into(),
+        )
+    })?;
+    Ok((id, key))
 }
 
 pub fn print_order_error(operation: &str, err: &GodarkError) {

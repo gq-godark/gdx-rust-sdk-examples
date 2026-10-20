@@ -102,7 +102,7 @@ Environment names only (values stay in `.env`): `GODARK_API_KEY_ID`,
    (local stack `4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`).
    `GET /api/v1/time`, `/instruments`, and `/rate-limits` stay unsigned.
 2. **WebSocket login.** `GodarkClient::connect` signs
-   `{timestamp}GET/ws/v1` with Ed25519 and sends `api_key`, passphrase,
+   `{timestamp}GET/ws/v1` with Ed25519 and sends `api_key`,
    timestamp, and signature. It does not mint or use a REST access token.
 3. **Subscribe.** Channels on `/ws/v1` are `orders`, `positions`, `volume`,
    `open_interest`, and `funding_rate`. There is no `trades` or L2 channel.
@@ -127,7 +127,6 @@ async fn main() -> Result<(), GodarkError> {
     let config = GodarkClient::builder()
         .api_key_id(std::env::var("GODARK_API_KEY_ID").expect("GODARK_API_KEY_ID"))
         .private_key(std::env::var("GODARK_PRIVATE_KEY").expect("GODARK_PRIVATE_KEY"))
-        .passphrase(std::env::var("GODARK_PRIVATE_KEY").expect("GODARK_PRIVATE_KEY"))
         .build()?;
 
     let mut client = GodarkClient::new(config);

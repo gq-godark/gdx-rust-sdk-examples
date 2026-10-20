@@ -7,7 +7,7 @@
 //! ```
 //!
 //! Environment:
-//!   GODARK_API_KEY_ID, GODARK_API_SECRET, GODARK_PASSPHRASE, GODARK_ACCOUNT
+//!   GODARK_API_KEY_ID, GODARK_PRIVATE_KEY_PATH (or GODARK_PRIVATE_KEY), GODARK_ACCOUNT
 //!   GODARK_REST_URL (optional; default https://api.godark-dex.com)
 //!   Local stack account: 4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM
 
@@ -20,18 +20,7 @@ mod dotenv;
 async fn main() -> Result<(), GodarkError> {
     dotenv::load_dotenv();
 
-    let api_key_id =
-        dotenv::env_first(&["GODARK_API_KEY_ID", "GDX_API_KEY_ID"]).ok_or_else(|| {
-            GodarkError::Config("Set GODARK_API_KEY_ID in your environment or .env file".into())
-        })?;
-    let api_secret =
-        dotenv::env_first(&["GODARK_API_SECRET", "GDX_API_SECRET"]).ok_or_else(|| {
-            GodarkError::Config("Set GODARK_API_SECRET in your environment or .env file".into())
-        })?;
-    let passphrase =
-        dotenv::env_first(&["GODARK_PASSPHRASE", "GDX_PASSPHRASE"]).ok_or_else(|| {
-            GodarkError::Config("Set GODARK_PASSPHRASE in your environment or .env file".into())
-        })?;
+    let (api_key_id, private_key) = dotenv::api_key_credentials()?;
 
     let account = dotenv::env_first(&["GODARK_ACCOUNT", "GDX_ACCOUNT"]).ok_or_else(|| {
         GodarkError::Config(
@@ -40,8 +29,7 @@ async fn main() -> Result<(), GodarkError> {
     })?;
     let mut builder = GodarkRestClient::builder()
         .api_key_id(api_key_id)
-        .api_secret(api_secret)
-        .passphrase(passphrase)
+        .private_key(private_key)
         .account(account);
     if let Some(rest) = dotenv::env_first(&[
         "GODARK_REST_URL",
@@ -53,7 +41,7 @@ async fn main() -> Result<(), GodarkError> {
     }
     let mut client = builder.build()?;
 
-    println!("connecting (HMAC-signed REST)...");
+    println!("connecting (Ed25519-signed REST)...");
     client.connect().await?;
 
     let positions = client.get_positions().await?;
@@ -64,14 +52,13 @@ async fn main() -> Result<(), GodarkError> {
     let volume = client.get_volume().await?;
     println!("positions: {} rows", positions.rows.len());
     println!("open_orders: {} rows", orders.rows.len());
-    println!(
-        "account total_collateral={}",
-        account
-            .summary
-            .as_ref()
-            .map(|s| s.total_collateral.as_str())
-            .unwrap_or("?")
-    );
+    match account.summary.as_ref() {
+        Some(s) => println!(
+            "account equity={} available={} withdrawable={} as_of_tx={}",
+            s.equity, s.available, s.withdrawable, account.as_of_tx
+        ),
+        None => println!("account summary unknown"),
+    }
     println!("funding_rates: {funding}");
     println!("open_interest: {interest}");
     println!("volume: {volume}");
