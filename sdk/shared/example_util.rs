@@ -126,22 +126,21 @@ pub async fn local_trading_config(transport: TransportConfig) -> Result<GodarkCo
     }
 
     let api_key_id = env_first("GODARK_API_KEY_ID", "GDX_API_KEY_ID");
-    let api_secret = env_first("GODARK_API_SECRET", "GDX_API_SECRET");
-    let passphrase = env_first("GODARK_PASSPHRASE", "GDX_PASSPHRASE");
-    if let (Some(id), Some(sec), Some(pass)) = (api_key_id, api_secret, passphrase) {
+    let private_key = env_first("GODARK_PRIVATE_KEY", "GDX_PRIVATE_KEY")
+        .or_else(|| env_first("GODARK_PRIVATE_KEY_PATH", "GDX_PRIVATE_KEY_PATH"));
+    if let (Some(id), Some(pem)) = (api_key_id, private_key) {
         // WebSocket login signs GET /ws/v1. The secret is not placed on the socket.
         if env_first_many(&["GODARK_ACCOUNT", "GDX_ACCOUNT"]).is_none() && is_local_edge(&edge) {
             builder = builder.account(LOCAL_STACK_ACCOUNT);
         }
         return builder
             .api_key_id(id)
-            .api_secret(sec)
-            .passphrase(pass)
+            .private_key(pem)
             .build();
     }
 
     Err(GodarkError::Config(
-        "set GODARK_API_KEY_ID, GODARK_API_SECRET, GODARK_PASSPHRASE (or GODARK_API_KEY)".into(),
+        "set GODARK_API_KEY_ID and GODARK_PRIVATE_KEY (or GODARK_API_KEY)".into(),
     ))
 }
 

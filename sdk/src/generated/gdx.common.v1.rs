@@ -470,7 +470,7 @@ pub enum RequestType {
     UpdateMarginMode = 13,
     /// Synchronous full-user positions snapshot (sequencer-local RPC).
     GetPositions = 14,
-    /// Synchronous account-margin snapshot (sequencer-local RPC).
+    /// Synchronous account summary snapshot (sequencer-local RPC).
     GetAccount = 15,
     /// Cancel every working order for the session user (optional symbol filter).
     CancelAll = 16,
@@ -550,8 +550,8 @@ pub enum ResponseMessageType {
     PositionsSnapshot = 5,
     /// Atomic balance + positions envelope.
     BalanceAndPosition = 6,
-    /// Dedicated account-margin push. See `gdx.sequencer.v1.AccountMarginUpdate`.
-    AccountMarginUpdate = 7,
+    /// Account summary push. See `gdx.sequencer.v1.AccountSummaryUpdate`.
+    AccountSummaryUpdate = 7,
     MassQuoteAck = 8,
     BatchCancelAck = 9,
     BatchModifyAck = 10,
@@ -578,7 +578,7 @@ impl ResponseMessageType {
             Self::OpenOrdersSnapshot => "RESPONSE_MESSAGE_TYPE_OPEN_ORDERS_SNAPSHOT",
             Self::PositionsSnapshot => "RESPONSE_MESSAGE_TYPE_POSITIONS_SNAPSHOT",
             Self::BalanceAndPosition => "RESPONSE_MESSAGE_TYPE_BALANCE_AND_POSITION",
-            Self::AccountMarginUpdate => "RESPONSE_MESSAGE_TYPE_ACCOUNT_MARGIN_UPDATE",
+            Self::AccountSummaryUpdate => "RESPONSE_MESSAGE_TYPE_ACCOUNT_SUMMARY_UPDATE",
             Self::MassQuoteAck => "RESPONSE_MESSAGE_TYPE_MASS_QUOTE_ACK",
             Self::BatchCancelAck => "RESPONSE_MESSAGE_TYPE_BATCH_CANCEL_ACK",
             Self::BatchModifyAck => "RESPONSE_MESSAGE_TYPE_BATCH_MODIFY_ACK",
@@ -605,8 +605,8 @@ impl ResponseMessageType {
             "RESPONSE_MESSAGE_TYPE_BALANCE_AND_POSITION" => {
                 Some(Self::BalanceAndPosition)
             }
-            "RESPONSE_MESSAGE_TYPE_ACCOUNT_MARGIN_UPDATE" => {
-                Some(Self::AccountMarginUpdate)
+            "RESPONSE_MESSAGE_TYPE_ACCOUNT_SUMMARY_UPDATE" => {
+                Some(Self::AccountSummaryUpdate)
             }
             "RESPONSE_MESSAGE_TYPE_MASS_QUOTE_ACK" => Some(Self::MassQuoteAck),
             "RESPONSE_MESSAGE_TYPE_BATCH_CANCEL_ACK" => Some(Self::BatchCancelAck),
@@ -761,6 +761,8 @@ pub enum OrderErrorCode {
     ReverseNoPosition = 2037,
     /// Isolated/cross margin call: only position-reducing orders.
     ReduceOnlyMode = 2038,
+    /// The order would trade an isolated position past its bankruptcy price.
+    PriceBeyondBankruptcy = 2039,
     SessionExpired = 3008,
     E2eDecryptionFailed = 3009,
     SequencerBusy = 3011,
@@ -826,6 +828,7 @@ impl OrderErrorCode {
             Self::OracleUnavailable => "ORDER_ERROR_CODE_ORACLE_UNAVAILABLE",
             Self::ReverseNoPosition => "ORDER_ERROR_CODE_REVERSE_NO_POSITION",
             Self::ReduceOnlyMode => "ORDER_ERROR_CODE_REDUCE_ONLY_MODE",
+            Self::PriceBeyondBankruptcy => "ORDER_ERROR_CODE_PRICE_BEYOND_BANKRUPTCY",
             Self::SessionExpired => "ORDER_ERROR_CODE_SESSION_EXPIRED",
             Self::E2eDecryptionFailed => "ORDER_ERROR_CODE_E2E_DECRYPTION_FAILED",
             Self::SequencerBusy => "ORDER_ERROR_CODE_SEQUENCER_BUSY",
@@ -905,6 +908,9 @@ impl OrderErrorCode {
             "ORDER_ERROR_CODE_ORACLE_UNAVAILABLE" => Some(Self::OracleUnavailable),
             "ORDER_ERROR_CODE_REVERSE_NO_POSITION" => Some(Self::ReverseNoPosition),
             "ORDER_ERROR_CODE_REDUCE_ONLY_MODE" => Some(Self::ReduceOnlyMode),
+            "ORDER_ERROR_CODE_PRICE_BEYOND_BANKRUPTCY" => {
+                Some(Self::PriceBeyondBankruptcy)
+            }
             "ORDER_ERROR_CODE_SESSION_EXPIRED" => Some(Self::SessionExpired),
             "ORDER_ERROR_CODE_E2E_DECRYPTION_FAILED" => Some(Self::E2eDecryptionFailed),
             "ORDER_ERROR_CODE_SEQUENCER_BUSY" => Some(Self::SequencerBusy),
@@ -1247,52 +1253,6 @@ impl WsAdmitErrorCode {
             }
             "WS_ADMIT_ERROR_CODE_INVALID_JSON" => Some(Self::InvalidJson),
             "WS_ADMIT_ERROR_CODE_MESSAGE_TOO_LARGE" => Some(Self::MessageTooLarge),
-            _ => None,
-        }
-    }
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
-#[repr(i32)]
-pub enum EarnErrorCode {
-    Unspecified = 0,
-    WithdrawCooldown = 8001,
-    PoolPaused = 8002,
-    PoolIlliquid = 8003,
-    InsufficientShares = 8004,
-    InsufficientCollateral = 8005,
-    InvalidAmount = 8006,
-    Generic = 8099,
-}
-impl EarnErrorCode {
-    /// String value of the enum field names used in the ProtoBuf definition.
-    ///
-    /// The values are not transformed in any way and thus are considered stable
-    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
-    pub fn as_str_name(&self) -> &'static str {
-        match self {
-            Self::Unspecified => "EARN_ERROR_CODE_UNSPECIFIED",
-            Self::WithdrawCooldown => "EARN_ERROR_CODE_WITHDRAW_COOLDOWN",
-            Self::PoolPaused => "EARN_ERROR_CODE_POOL_PAUSED",
-            Self::PoolIlliquid => "EARN_ERROR_CODE_POOL_ILLIQUID",
-            Self::InsufficientShares => "EARN_ERROR_CODE_INSUFFICIENT_SHARES",
-            Self::InsufficientCollateral => "EARN_ERROR_CODE_INSUFFICIENT_COLLATERAL",
-            Self::InvalidAmount => "EARN_ERROR_CODE_INVALID_AMOUNT",
-            Self::Generic => "EARN_ERROR_CODE_GENERIC",
-        }
-    }
-    /// Creates an enum from field names used in the ProtoBuf definition.
-    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
-        match value {
-            "EARN_ERROR_CODE_UNSPECIFIED" => Some(Self::Unspecified),
-            "EARN_ERROR_CODE_WITHDRAW_COOLDOWN" => Some(Self::WithdrawCooldown),
-            "EARN_ERROR_CODE_POOL_PAUSED" => Some(Self::PoolPaused),
-            "EARN_ERROR_CODE_POOL_ILLIQUID" => Some(Self::PoolIlliquid),
-            "EARN_ERROR_CODE_INSUFFICIENT_SHARES" => Some(Self::InsufficientShares),
-            "EARN_ERROR_CODE_INSUFFICIENT_COLLATERAL" => {
-                Some(Self::InsufficientCollateral)
-            }
-            "EARN_ERROR_CODE_INVALID_AMOUNT" => Some(Self::InvalidAmount),
-            "EARN_ERROR_CODE_GENERIC" => Some(Self::Generic),
             _ => None,
         }
     }

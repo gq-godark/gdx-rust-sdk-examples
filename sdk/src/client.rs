@@ -8,9 +8,7 @@ use std::sync::{
 use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
-use hmac::Mac;
 use serde_json::Value;
-use sha2::Digest;
 use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
@@ -25,7 +23,7 @@ use crate::proto_bridge::{self, EdgeMessage};
 use crate::session::CryptoSession;
 use crate::transport::{EdgeTransport, TransportEvent};
 use crate::types::{
-    AccountId, AccountMarginSummary, AccountMarginUpdate, BalanceUpdate, Confirmation,
+    AccountId, AccountMarginUpdate, AccountSummary, AccountSummaryUpdate, BalanceUpdate, Confirmation,
     FundingRateUpdate, LeverageSettings, OpenOrderRow, OpenOrdersSnapshot, OrderAck, OrderRow,
     OrderUpdate, PositionsSnapshot, ReconnectEvent, SystemHealthUpdate,
 };
@@ -1845,9 +1843,8 @@ async fn establish_transport_connection(
     let signed = config
         .api_key_id
         .as_ref()
-        .zip(config.api_secret.as_ref())
-        .zip(config.passphrase.as_ref())
-        .map(|((id, secret), passphrase)| (id.clone(), secret.clone(), passphrase.clone()));
+        .zip(config.private_key.as_ref())
+        .map(|(id, pem)| (id.clone(), pem.clone()));
     let login_token = if signed.is_none() {
         resolve_ws_login_token(config).await?
     } else {
@@ -1875,20 +1872,15 @@ async fn establish_transport_connection(
         return Err(err);
     }
 
-    let auth_result = match if let Some((id, secret, passphrase)) = signed {
+    let auth_result = match if let Some((id, pem)) = signed {
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|e| GodarkError::Authentication(e.to_string()))?
             .as_millis() as i64;
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&sha2::Sha256::digest(secret.as_bytes()));
-        let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(&key)
-            .map_err(|e| GodarkError::Authentication(e.to_string()))?;
-        mac.update(format!("{ts}GET/ws/v1").as_bytes());
-        let sig = BASE64.encode(mac.finalize().into_bytes());
-        transport
-            .authenticate_signed(&id, &passphrase, ts, &sig)
-            .await
+        let key = <ed25519_dalek::SigningKey as ed25519_dalek::pkcs8::DecodePrivateKey>::from_pkcs8_pem(&pem)
+            .map_err(|e| GodarkError::Config(format!("invalid Ed25519 private key: {e}")))?;
+        let sig = crate::rest_transport::sign_request(&key, ts, "GET", "/ws/v1", b"");
+        transport.authenticate_signed(&id, ts, &sig).await
     } else {
         transport.authenticate(&login_token).await
     } {
@@ -2421,19 +2413,29 @@ fn parse_cleartext_account_update(
     if msg.get("type").and_then(Value::as_str) != Some("account_update") {
         return None;
     }
-    let risk = msg.get("risk")?;
-    let wallet = json_str(risk, "wallet_balance").unwrap_or("0").to_string();
-    let available = json_str(risk, "available").unwrap_or("0").to_string();
     let timestamp = json_u64(msg, "timestamp").unwrap_or_default();
-    let summary = AccountMarginSummary {
-        total_collateral: wallet.clone(),
-        position_margin: json_str(risk, "isolated_margin").unwrap_or("0").to_string(),
-        reserved_order_margin: json_str(risk, "order_margin").unwrap_or("0").to_string(),
-        free_collateral: available,
-        isolated_margin: json_str(risk, "isolated_margin").unwrap_or("0").to_string(),
-        isolated_equity: json_str(risk, "isolated_equity").unwrap_or("0").to_string(),
-        cross_im: json_str(risk, "cross_im").unwrap_or("0").to_string(),
-    };
+    let summary = msg.get("summary").and_then(|v| {
+        if v.is_null() {
+            return None;
+        }
+        Some(AccountSummary {
+            cash_balance: json_str(v, "cash_balance").unwrap_or("0").to_string(),
+            unrealized_pnl: json_str(v, "unrealized_pnl").unwrap_or("0").to_string(),
+            equity: json_str(v, "equity").unwrap_or("0").to_string(),
+            position_margin: json_str(v, "position_margin").unwrap_or("0").to_string(),
+            order_margin: json_str(v, "order_margin").unwrap_or("0").to_string(),
+            initial_margin: json_str(v, "initial_margin").unwrap_or("0").to_string(),
+            maintenance_margin: json_str(v, "maintenance_margin").unwrap_or("0").to_string(),
+            available: json_str(v, "available").unwrap_or("0").to_string(),
+            withdrawable: json_str(v, "withdrawable").unwrap_or("0").to_string(),
+            pending_withdrawals: json_str(v, "pending_withdrawals").unwrap_or("0").to_string(),
+            realized_pnl: json_str(v, "realized_pnl").unwrap_or("0").to_string(),
+        })
+    });
+    let wallet = summary
+        .as_ref()
+        .map(|s| s.cash_balance.clone())
+        .unwrap_or_else(|| "0".to_string());
     Some((
         BalanceUpdate {
             account,
@@ -2443,10 +2445,11 @@ fn parse_cleartext_account_update(
             signed_balance_8dp: 0,
             free_collateral_8dp: 0,
         },
-        AccountMarginUpdate {
+        AccountSummaryUpdate {
             account,
             server_timestamp: timestamp,
-            summary: Some(summary),
+            summary,
+            as_of_tx: json_u64(msg, "as_of_tx").unwrap_or_default(),
         },
     ))
 }
@@ -3218,13 +3221,18 @@ mod tests {
             .send(TransportEvent::AccountUpdate(json!({
                 "type": "account_update",
                 "timestamp": "42",
-                "risk": {
-                    "wallet_balance": "10.5",
+                "summary": {
+                    "cash_balance": "10.5",
                     "available": "7",
-                    "isolated_margin": "2",
-                    "isolated_equity": "2.1",
                     "order_margin": "1",
-                    "cross_im": "0.4"
+                    "equity": "10.5",
+                    "unrealized_pnl": "0",
+                    "position_margin": "0",
+                    "initial_margin": "0",
+                    "maintenance_margin": "0",
+                    "withdrawable": "0",
+                    "pending_withdrawals": "0",
+                    "realized_pnl": "0"
                 }
             })))
             .await
@@ -3240,9 +3248,9 @@ mod tests {
         assert_eq!(bal.balance, "10.5");
         assert_eq!(bal.timestamp, 42);
         let summary = mar.summary.expect("summary");
-        assert_eq!(summary.free_collateral, "7");
-        assert_eq!(summary.reserved_order_margin, "1");
-        assert_eq!(summary.cross_im, "0.4");
+        assert_eq!(summary.available, "7");
+        assert_eq!(summary.order_margin, "1");
+        assert_eq!(summary.cash_balance, "10.5");
         assert_eq!(mar.server_timestamp, 42);
     }
 
@@ -3602,8 +3610,10 @@ mod tests {
     fn debug_output_redacts_secrets() {
         let config = GodarkClient::builder()
             .api_key_id("gdk_00112233445566778899aabbccddeeff")
-            .api_secret("super-secret-value")
-            .passphrase("pass-phrase-value")
+            .private_key("-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+-----END PRIVATE KEY-----
+")
             .build()
             .unwrap();
         let client = GodarkClient::new(config.clone());
@@ -3616,7 +3626,10 @@ mod tests {
         }
         let builder = GodarkClient::builder()
             .api_key("legacy-token-value")
-            .api_secret("super-secret-value");
+            .private_key("-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+-----END PRIVATE KEY-----
+");
         let rendered = format!("{builder:?}");
         assert!(!rendered.contains("legacy-token-value"), "{rendered}");
         assert!(!rendered.contains("super-secret-value"), "{rendered}");

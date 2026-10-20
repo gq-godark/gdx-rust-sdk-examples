@@ -1,18 +1,16 @@
 //! HTTP transport for docs-shaped REST (`/api/v1/*`).
 //!
 //! Public GETs (`/time`, `/instruments`, `/rate-limits`, and the public market
-//! snapshots) are unsigned. Every other request is HMAC-SHA256 signed with the
-//! API key. The edge resolves the account from that key; this transport does
-//! not call `/api/v1/auth/token`.
+//! snapshots) are unsigned. Every other request is Ed25519-signed with the
+//! API key. The edge stores only the public key.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
-use hmac::{Hmac, Mac};
+use ed25519_dalek::{Signer as _, SigningKey};
 use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::error::{GodarkError, Result};
 
@@ -41,27 +39,23 @@ fn unwrap_envelope(val: &Value) -> std::result::Result<&Value, RestEnvelopeError
     })
 }
 
-/// API-key material used to HMAC-sign a protected REST request.
-///
-/// The HMAC key is the raw 32-byte SHA-256 of the secret's UTF-8 bytes.
+/// API-key material used to Ed25519-sign a protected REST request.
 #[derive(Clone)]
 pub struct RestSigner {
     key_id: String,
-    passphrase: String,
-    signing_key: [u8; 32],
+    signing_key: SigningKey,
 }
 
 impl RestSigner {
-    /// `key_id` is `gdk_` plus 32 hex digits. `secret` is the plaintext API secret.
-    pub fn new(key_id: impl Into<String>, secret: &str, passphrase: impl Into<String>) -> Self {
-        let digest = Sha256::digest(secret.as_bytes());
-        let mut signing_key = [0u8; 32];
-        signing_key.copy_from_slice(&digest);
-        Self {
+    /// `key_id` is `gdk_` plus 32 hex digits. `private_key_pem` is PKCS#8 PEM.
+    pub fn from_pem(key_id: impl Into<String>, private_key_pem: &str) -> Result<Self> {
+        let signing_key = <SigningKey as ed25519_dalek::pkcs8::DecodePrivateKey>::from_pkcs8_pem(private_key_pem).map_err(|e| {
+            GodarkError::Config(format!("invalid Ed25519 PKCS#8 private key: {e}"))
+        })?;
+        Ok(Self {
             key_id: key_id.into(),
-            passphrase: passphrase.into(),
             signing_key,
-        }
+        })
     }
 
     pub fn key_id(&self) -> &str {
@@ -73,29 +67,25 @@ impl std::fmt::Debug for RestSigner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RestSigner")
             .field("key_id", &self.key_id)
-            .field("passphrase", &"<redacted>")
             .field("signing_key", &"<redacted>")
             .finish()
     }
 }
 
-/// Base64 HMAC-SHA256 over `{timestamp_ms}{METHOD}{path}{body}`.
+/// Base64 Ed25519 over `{timestamp_ms}{METHOD}{path}{body}`.
 ///
-/// `path` is the path the client requests, including the query string.
-/// `body` is the raw body; an empty body is empty bytes. The edge accepts
+/// `path` includes the query string. `body` is the raw body. The edge accepts
 /// timestamps within 5 seconds of its clock.
 pub fn sign_request(
-    secret: &str,
+    key: &SigningKey,
     timestamp_ms: i64,
     method: &str,
     path: &str,
     body: &[u8],
 ) -> String {
-    let digest = Sha256::digest(secret.as_bytes());
-    let mut mac = Hmac::<Sha256>::new_from_slice(&digest).expect("HMAC accepts any key length");
-    mac.update(format!("{timestamp_ms}{method}{path}").as_bytes());
-    mac.update(body);
-    BASE64.encode(mac.finalize().into_bytes())
+    let mut msg = format!("{timestamp_ms}{method}{path}").into_bytes();
+    msg.extend_from_slice(body);
+    BASE64.encode(key.sign(&msg).to_bytes())
 }
 
 fn now_ms() -> i64 {
@@ -112,18 +102,10 @@ fn header_str(name: &'static str, value: &str) -> Result<HeaderValue> {
 
 fn signed_headers(signer: &RestSigner, method: &str, path: &str, body: &[u8]) -> Result<HeaderMap> {
     let timestamp_ms = now_ms();
-    let mut mac =
-        Hmac::<Sha256>::new_from_slice(&signer.signing_key).expect("HMAC accepts any key length");
-    mac.update(format!("{timestamp_ms}{method}{path}").as_bytes());
-    mac.update(body);
-    let signature = BASE64.encode(mac.finalize().into_bytes());
+    let signature = sign_request(&signer.signing_key, timestamp_ms, method, path, body);
 
     let mut headers = HeaderMap::new();
     headers.insert("API-Key", header_str("API-Key", &signer.key_id)?);
-    headers.insert(
-        "API-Passphrase",
-        header_str("API-Passphrase", &signer.passphrase)?,
-    );
     headers.insert(
         "API-Timestamp",
         header_str("API-Timestamp", &timestamp_ms.to_string())?,
@@ -371,16 +353,23 @@ async fn parse_ok_json(r: reqwest::Response) -> Result<Value> {
 mod tests {
     use super::*;
 
+    const PEM: &str = "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f\n-----END PRIVATE KEY-----\n";
+
     #[test]
     fn signature_matches_edge_preimage() {
-        // Same preimage as gdx-edge `signature::sign`: decimal ms, method,
-        // full path (query included), then raw body. Key is SHA-256(secret).
-        let sig = sign_request("secret", 1_000, "POST", "/api/v1/orders?x=1", b"{}");
-        assert_eq!(sig, "Hfl7v7zrUYH97uTUXkjgmEK4mCk3meqtWE7o/x6FCB4=");
-        let empty = sign_request("secret", 10_000, "GET", "/api/v1/leverage", b"");
-        assert_eq!(empty, "jmmXu58WOK1A+WOVhgiDhNRqAfiCMoHylxF5MG/7ESc=");
+        let key = <SigningKey as ed25519_dalek::pkcs8::DecodePrivateKey>::from_pkcs8_pem(PEM).unwrap();
+        let sig = sign_request(&key, 1_700_000_000_000, "POST", "/api/v1/orders", b"{}");
+        assert_eq!(
+            sig,
+            "vV+MU9NNCP2gTle3kU0v9M20a7yLk5V2nrSsyn1lKWTR8fXS7MYvt440OCB4aqAdZ6HYakmUNBWqx0g4Ud7UDQ=="
+        );
+        let login = sign_request(&key, 1_700_000_000_000, "GET", "/ws/v1", b"");
+        assert_eq!(
+            login,
+            "fHeuLmj1BHbvEfufcQARIxgLFNjYApm0BUjnRu6eZmG6dXlaxaNfpqUkua8Tdk5SaQR9lhNJsI0+imIZe4YBCQ=="
+        );
         assert_ne!(
-            sign_request("secret", 1_000, "POST", "/orders?x=1", b"{}"),
+            sign_request(&key, 1_700_000_000_000, "POST", "/api/v1/orders?x=1", b"{}"),
             sig
         );
     }

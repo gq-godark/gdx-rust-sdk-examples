@@ -18,7 +18,7 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::config::{resolve_passphrase, Environment};
+use crate::config::{resolve_private_key, Environment};
 use crate::enums::{OrderStatus, OrderType, Side, TimeInForce};
 use crate::error::GodarkError;
 use crate::hpke::{self, parse_pinned_static_public_key};
@@ -196,8 +196,7 @@ fn json_u64(value: &Value, key: &str) -> Option<u64> {
 pub struct GodarkRestClientBuilder {
     api_key: Option<String>,
     api_key_id: Option<String>,
-    api_secret: Option<String>,
-    passphrase: Option<String>,
+    private_key: Option<String>,
     rest_base_url: Option<String>,
     /// When unset, inferred from the resolved REST base URL for HPKE pin selection.
     environment: Option<Environment>,
@@ -214,8 +213,7 @@ impl GodarkRestClientBuilder {
         Self {
             api_key: None,
             api_key_id: None,
-            api_secret: None,
-            passphrase: None,
+            private_key: None,
             rest_base_url: None,
             environment: None,
             account_input: None,
@@ -243,13 +241,8 @@ impl GodarkRestClientBuilder {
         self
     }
 
-    pub fn api_secret(mut self, secret: impl Into<String>) -> Self {
-        self.api_secret = Some(secret.into());
-        self
-    }
-
-    pub fn passphrase(mut self, pp: impl Into<String>) -> Self {
-        self.passphrase = Some(pp.into());
+    pub fn private_key(mut self, pem_or_path: impl Into<String>) -> Self {
+        self.private_key = Some(pem_or_path.into());
         self
     }
 
@@ -277,41 +270,30 @@ impl GodarkRestClientBuilder {
     }
 
     pub fn build(self) -> Result<GodarkRestClient, GodarkError> {
-        let (api_key_id, api_secret, passphrase, legacy_auth_token) =
-            match (self.api_key_id, self.api_secret, self.api_key) {
-                (Some(id), Some(secret), None) => {
-                    let pp = resolve_passphrase(self.passphrase.as_deref()).ok_or_else(|| {
+        let (api_key_id, private_key, legacy_auth_token) =
+            match (self.api_key_id, self.private_key, self.api_key) {
+                (Some(id), pem, None) => {
+                    let pem = resolve_private_key(pem.as_deref()).ok_or_else(|| {
                         GodarkError::Config(
-                            "passphrase is required when using api_key_id and api_secret".into(),
+                            "private_key is required when using api_key_id".into(),
                         )
                     })?;
-                    (Some(id), Some(secret), Some(pp), None)
+                    (Some(id), Some(pem), None)
                 }
-                (None, None, Some(key)) => {
-                    if self
-                        .passphrase
-                        .as_ref()
-                        .is_some_and(|pp| !pp.trim().is_empty())
-                    {
-                        return Err(GodarkError::Config(
-                            "passphrase must not be set when using legacy api_key".into(),
-                        ));
-                    }
-                    (None, None, None, Some(key))
-                }
-                (Some(_), None, _) | (None, Some(_), _) => {
+                (None, None, Some(key)) => (None, None, Some(key)),
+                (_, Some(_), Some(_)) | (Some(_), _, Some(_)) => {
                     return Err(GodarkError::Config(
-                        "api_key_id and api_secret must be provided together".into(),
+                        "use either api_key or (api_key_id, private_key), not both".into(),
                     ));
                 }
-                (Some(_), Some(_), Some(_)) => {
+                (None, Some(_), _) => {
                     return Err(GodarkError::Config(
-                        "use either api_key or (api_key_id, api_secret), not both".into(),
+                        "api_key_id and private_key must be provided together".into(),
                     ));
                 }
                 (None, None, None) => {
                     return Err(GodarkError::Config(
-                        "provide api_key or both api_key_id and api_secret".into(),
+                        "provide api_key or both api_key_id and private_key".into(),
                     ));
                 }
             };
@@ -349,8 +331,8 @@ impl GodarkRestClientBuilder {
         let hpke_static_public_key_hex =
             resolve_rest_hpke_pin(self.hpke_static_public_key_hex, environment);
 
-        let signer = match (api_key_id, api_secret, passphrase) {
-            (Some(id), Some(secret), Some(pp)) => Some(RestSigner::new(id, &secret, pp)),
+        let signer = match (api_key_id, private_key) {
+            (Some(id), Some(pem)) => Some(RestSigner::from_pem(id, &pem)?),
             _ => None,
         };
         let _ = legacy_auth_token;
@@ -382,8 +364,7 @@ impl std::fmt::Debug for GodarkRestClientBuilder {
         f.debug_struct("GodarkRestClientBuilder")
             .field("api_key", &redact(&self.api_key))
             .field("api_key_id", &self.api_key_id)
-            .field("api_secret", &redact(&self.api_secret))
-            .field("passphrase", &redact(&self.passphrase))
+            .field("private_key", &redact(&self.private_key))
             .field("rest_base_url", &self.rest_base_url)
             .field("environment", &self.environment)
             .field("account_input", &self.account_input)
@@ -1345,8 +1326,10 @@ mod tests {
         let saved = clear_env(&["GODARK_ACCOUNT", "GDX_ACCOUNT"]);
         let c = GodarkRestClient::builder()
             .api_key_id("id")
-            .api_secret("sec")
-            .passphrase("pp")
+            .private_key("-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+-----END PRIVATE KEY-----
+")
             .build()
             .unwrap();
         assert!(c.account().is_none());
@@ -1356,14 +1339,11 @@ mod tests {
     #[test]
     fn builder_id_secret_requires_passphrase() {
         let _guard = ENV_LOCK.lock().unwrap();
-        let saved = clear_env(&["GODARK_PASSPHRASE", "GDX_PASSPHRASE"]);
-        let res = GodarkRestClient::builder()
-            .api_key_id("id")
-            .api_secret("sec")
-            .build();
+        let saved = clear_env(&["GODARK_PRIVATE_KEY", "GDX_PRIVATE_KEY"]);
+        let res = GodarkRestClient::builder().api_key_id("id").build();
         assert!(matches!(
             res,
-            Err(GodarkError::Config(ref msg)) if msg.contains("passphrase")
+            Err(GodarkError::Config(ref msg)) if msg.contains("private_key")
         ));
         restore_env(saved);
     }
@@ -1372,11 +1352,11 @@ mod tests {
     fn builder_legacy_rejects_passphrase() {
         let res = GodarkRestClient::builder()
             .api_key("k")
-            .passphrase("pp")
+            .private_key("pem")
             .build();
         assert!(matches!(
             res,
-            Err(GodarkError::Config(ref msg)) if msg.contains("passphrase")
+            Err(GodarkError::Config(ref msg)) if msg.contains("not both")
         ));
     }
 

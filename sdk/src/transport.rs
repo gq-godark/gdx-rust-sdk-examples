@@ -488,7 +488,6 @@ impl EdgeTransport {
     pub async fn authenticate_signed(
         &self,
         api_key: &str,
-        passphrase: &str,
         timestamp_ms: i64,
         signature: &str,
     ) -> Result<Value, GodarkError> {
@@ -497,7 +496,6 @@ impl EdgeTransport {
             "op": "login",
             "args": {
                 "api_key": api_key,
-                "passphrase": passphrase,
                 "timestamp": timestamp_ms,
                 "signature": signature
             }

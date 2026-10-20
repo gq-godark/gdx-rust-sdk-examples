@@ -14,7 +14,7 @@ use crate::generated::edge::v1 as edge;
 use crate::generated::health::v1 as health;
 use crate::generated::sequencer::v1 as sequencer;
 use crate::types::{
-    AccountId, AccountMarginSummary, AccountMarginUpdate, BalanceUpdate, CountAck,
+    AccountId, AccountSummary, AccountSummaryUpdate, BalanceUpdate, CountAck,
     FundingRateUpdate, LeverageSetting, LeverageSettings, OpenOrderRow, OpenOrdersSnapshot,
     OrderRow, OrderUpdate, PlaceOrderOptions, PositionRow, PositionsSnapshot,
     PositionsSnapshotSource, SystemHealthUpdate, TpslAck,
@@ -673,8 +673,8 @@ fn decode_node_response_variant(
                 parse_positions_snapshot(s)?,
             ))
         }
-        "account_margin_update" | "account_update" => {
-            let s = sequencer::AccountMarginUpdate::decode(payload)?;
+        "account_summary_update" | "account_margin_update" | "account_update" => {
+            let s = sequencer::AccountSummaryUpdate::decode(payload)?;
             Ok(NodeResponseKind::AccountMarginUpdate(
                 parse_account_margin_update(s)?,
             ))
@@ -846,7 +846,7 @@ pub enum NodeResponseKind {
     Signing,
     OpenOrdersSnapshot(OpenOrdersSnapshot),
     PositionsSnapshot(PositionsSnapshot),
-    AccountMarginUpdate(AccountMarginUpdate),
+    AccountMarginUpdate(AccountSummaryUpdate),
     MassQuoteAck {
         correlation_id: Vec<u8>,
         ack: crate::types::MassQuoteAck,
@@ -1113,7 +1113,7 @@ pub enum EdgeMessage {
     SystemHealth(SystemHealthUpdate),
     BalanceUpdate(BalanceUpdate),
     FundingRateUpdate(FundingRateUpdate),
-    AccountMarginUpdate(AccountMarginUpdate),
+    AccountMarginUpdate(AccountSummaryUpdate),
     BalanceAndPosition {
         balance: Option<BalanceUpdate>,
         positions: Option<PositionsSnapshot>,
@@ -1260,19 +1260,24 @@ pub fn parse_funding_rate_snapshot_json(val: &serde_json::Value) -> Vec<FundingR
 }
 
 pub fn parse_account_margin_update(
-    msg: sequencer::AccountMarginUpdate,
-) -> Result<AccountMarginUpdate, GodarkError> {
-    Ok(AccountMarginUpdate {
+    msg: sequencer::AccountSummaryUpdate,
+) -> Result<AccountSummaryUpdate, GodarkError> {
+    Ok(AccountSummaryUpdate {
         account: account_from_bytes(&msg.account)?,
         server_timestamp: msg.server_timestamp,
-        summary: msg.summary.map(|a| AccountMarginSummary {
-            total_collateral: a.total_collateral,
+        as_of_tx: msg.as_of_tx,
+        summary: msg.summary.map(|a| AccountSummary {
+            cash_balance: a.cash_balance,
+            unrealized_pnl: a.unrealized_pnl,
+            equity: a.equity,
             position_margin: a.position_margin,
-            reserved_order_margin: a.reserved_order_margin,
-            free_collateral: a.free_collateral,
-            isolated_margin: a.isolated_margin,
-            isolated_equity: a.isolated_equity,
-            cross_im: a.cross_im,
+            order_margin: a.order_margin,
+            initial_margin: a.initial_margin,
+            maintenance_margin: a.maintenance_margin,
+            available: a.available,
+            withdrawable: a.withdrawable,
+            pending_withdrawals: a.pending_withdrawals,
+            realized_pnl: a.realized_pnl,
         }),
     })
 }
@@ -1325,8 +1330,8 @@ pub fn parse_sequencer_to_edge_message(
             let f = sequencer::FundingRateUpdateMessage::decode(data)?;
             Ok(EdgeMessage::FundingRateUpdate(parse_funding_rate_update(f)))
         }
-        "account_margin_update" | "account_update" => {
-            let a = sequencer::AccountMarginUpdate::decode(data)?;
+        "account_summary_update" | "account_margin_update" | "account_update" => {
+            let a = sequencer::AccountSummaryUpdate::decode(data)?;
             Ok(EdgeMessage::AccountMarginUpdate(
                 parse_account_margin_update(a)?,
             ))
@@ -1394,7 +1399,6 @@ mod tests {
             sequence: 1,
             order_id: 7,
             correlation_id: Vec::new(),
-            pool_ack: None,
             reject_text: None,
             ack_outcome: Some(sequencer::AckOutcomeWire {
                 kind: kind as i32,
@@ -1789,7 +1793,6 @@ mod tests {
             sequence: 1,
             order_id: 0,
             correlation_id: Vec::new(),
-            pool_ack: None,
             reject_text: Some("nope".into()),
             ack_outcome: Some(sequencer::AckOutcomeWire {
                 kind: sequencer::AckOutcomeKind::SystemFailed as i32,
@@ -2200,7 +2203,6 @@ mod tests {
             sequence: 42,
             order_id: 0,
             correlation_id: vec![9u8; 16],
-            pool_ack: None,
             reject_text: Some("no open orders".into()),
             rest_error_code: None,
             ack_outcome: Some(sequencer::AckOutcomeWire {
@@ -2902,6 +2904,7 @@ mod tests {
             server_timestamp: 1_700_000_001,
             source: 2, // Periodic
             correlation_id: Some(vec![0xde, 0xad, 0xbe, 0xef]),
+            as_of_tx: 0,
         };
         match parse_sequencer_to_edge_message(&snap.encode_to_vec(), "positions_snapshot")
             .expect("parse")

@@ -54,9 +54,9 @@ login returns `account`. REST does not: the edge resolves it from the API key,
 so set `.account(...)` or `GODARK_ACCOUNT`. The local-stack account is
 `4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`.
 
-Key-triple WebSocket login signs `GET /ws/v1` (HMAC-SHA256, empty body) and
-sends `api_key`, `passphrase`, `timestamp`, and `signature`. It does not mint
-an access token. Legacy `api_key` is still sent as the login token.
+WebSocket login signs `GET /ws/v1` (Ed25519, empty body) and sends `api_key`,
+`timestamp` (unix milliseconds), and `signature`. It does not mint an access
+token. Legacy `api_key` is still sent as the login token.
 
 Pin the sequencer static public key (64 hex):
 
@@ -66,8 +66,7 @@ use godark::{Environment, GodarkClient};
 let config = GodarkClient::builder()
     .environment(Environment::Localnet)
     .api_key_id("gdk_...")
-    .api_secret("...")
-    .passphrase("...")
+    .private_key(include_str!("key.pem"))
     .hpke_static_public_key_hex(std::env::var("GDX_HPKE_STATIC_PUBLIC_KEY")?)
     .build()?;
 ```
@@ -94,21 +93,20 @@ from mark in basis points; `None` → venue limit).
 
 ## REST
 
-Protected requests are HMAC-SHA256 signed. There is no `POST /api/v1/auth/token`
-and no `Authorization: Bearer` header.
+Protected requests are Ed25519 signed with the PKCS#8 PEM private key. There is
+no `POST /api/v1/auth/token` and no `Authorization: Bearer` header.
 
 | Header | Value |
 |---|---|
 | `API-Key` | `gdk_` + 32 hex digits |
-| `API-Passphrase` | the key's passphrase |
 | `API-Timestamp` | Unix milliseconds |
-| `API-Signature` | base64 HMAC-SHA256 |
+| `API-Signature` | base64 Ed25519 signature |
 
-The HMAC key is the raw 32-byte SHA-256 of the API secret (UTF-8), not the hex
-of that digest. The signed bytes are the decimal timestamp, the HTTP method,
-the full path including the query string, then the raw body. An empty body
-contributes no bytes. The edge allows 5 seconds of clock skew. Sign the path
-the client requests (`/api/v1/orders`), not a stripped suffix.
+The signed bytes are the decimal timestamp, the HTTP method, the full path
+including the query string, then the raw body. An empty body contributes no
+bytes. The edge allows 5 seconds of clock skew. Sign the path the client
+requests (`/api/v1/orders`), not a stripped suffix. Set `GDX_API_KEY_ID` and
+`GDX_PRIVATE_KEY` (PEM text or a path to a PEM file).
 
 `GET /api/v1/time`, `GET /api/v1/instruments`, and `GET /api/v1/rate-limits`
 stay unsigned. `/api/v1/auth/me` is a browser-session route; this SDK does not

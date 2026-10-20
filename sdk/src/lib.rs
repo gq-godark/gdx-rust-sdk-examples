@@ -62,7 +62,7 @@ pub mod testing {
 
 pub use client::GodarkClient;
 pub use config::{
-    resolve_passphrase, Environment, GodarkConfig, GodarkConfigBuilder, TransportConfig,
+    resolve_private_key, Environment, GodarkConfig, GodarkConfigBuilder, TransportConfig,
 };
 pub use decimals::{normalize_decimal, InstrumentDecimals};
 pub use enums::{
@@ -72,7 +72,8 @@ pub use error::GodarkError;
 pub use order_error_code::{find as find_order_error, OrderErrorEntry, ORDER_ERROR_CODES};
 pub use rest_client::{GodarkRestClient, GodarkRestClientBuilder};
 pub use types::{
-    AccountId, AccountMarginSummary, AccountMarginUpdate, BalanceUpdate, BatchCancelAck,
+    AccountId, AccountMarginSummary, AccountMarginUpdate, AccountSummary, AccountSummaryUpdate,
+    BalanceUpdate, BatchCancelAck,
     BatchCancelLegResult, BatchModifyAck, BatchModifyLegInput, BatchModifyLegResult, Confirmation,
     CountAck, FundingRateUpdate, LeverageSetting, LeverageSettings, MassQuoteAck,
     MassQuoteLegInput, MassQuoteLegResult, MeProfile, OpenOrderRow, OpenOrdersSnapshot, OrderAck,

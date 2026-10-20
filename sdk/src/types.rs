@@ -497,29 +497,37 @@ pub struct OpenOrdersSnapshot {
 /// (already deducts margin reserved by resting orders), so render it directly
 /// rather than recomputing it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccountMarginSummary {
-    pub total_collateral: String,
+pub struct AccountSummary {
+    pub cash_balance: String,
+    pub unrealized_pnl: String,
+    pub equity: String,
     pub position_margin: String,
-    pub reserved_order_margin: String,
-    pub free_collateral: String,
-    /// Isolated cash locks (no UPL).
-    pub isolated_margin: String,
-    /// Isolated cash + isolated UPL, floored per position.
-    pub isolated_equity: String,
-    /// Cross position IM (no order holds).
-    pub cross_im: String,
+    pub order_margin: String,
+    pub initial_margin: String,
+    pub maintenance_margin: String,
+    pub available: String,
+    pub withdrawable: String,
+    pub pending_withdrawals: String,
+    pub realized_pnl: String,
 }
 
 /// Dedicated account-margin push for a user. Emitted whenever collateral,
 /// positions, or resting-order holds change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccountMarginUpdate {
+pub struct AccountSummaryUpdate {
     pub account: AccountId,
     /// Sequencer wall-clock timestamp when the summary was computed, ns.
     pub server_timestamp: u64,
     /// Absent if the sequencer did not include a summary.
-    pub summary: Option<AccountMarginSummary>,
+    pub summary: Option<AccountSummary>,
+    /// L2 transactions applied when the summary was computed.
+    pub as_of_tx: u64,
 }
+
+/// Old name kept so existing callers compile.
+pub type AccountMarginSummary = AccountSummary;
+/// Old name kept so existing callers compile.
+pub type AccountMarginUpdate = AccountSummaryUpdate;
 
 #[cfg(test)]
 mod tests {
