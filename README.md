@@ -50,9 +50,9 @@ cp .env.example .env
 Required keys:
 
 - `GODARK_API_KEY_ID`
-- `GODARK_API_SECRET`
-- `GODARK_PASSPHRASE` — required for API key-pair auth. If it contains `$`,
-  wrap it in single quotes (`GODARK_PASSPHRASE='...'`) — `dotenvy` expands
+- `GODARK_PRIVATE_KEY`
+- `GODARK_PRIVATE_KEY` — required for API key-pair auth. If it contains `$`,
+  wrap it in single quotes (`GODARK_PRIVATE_KEY='...'`) — `dotenvy` expands
   unquoted `$VAR` sequences and will silently truncate the value.
 
 Optional:
@@ -90,7 +90,7 @@ recipients build with `cargo build --release --examples`.
 unzip godark-rust-sdk-*.zip
 cd godark-rust-sdk-*/
 cp .env.example .env
-# fill in GODARK_API_KEY_ID, GODARK_API_SECRET, GODARK_PASSPHRASE
+# fill in GODARK_API_KEY_ID, GODARK_PRIVATE_KEY, GODARK_PRIVATE_KEY
 
 cargo build --release --examples
 ./target/release/examples/quickstart
@@ -141,17 +141,17 @@ integer price or size input; invalid strings are rejected.
 `sdk/UPSTREAM_REF` is `83cb22d08f185f3c5d7de3979049c421b4b5e939`. Follow this
 order. Environment **names** (values live in `.env`):
 
-- `GODARK_API_KEY_ID`, `GODARK_API_SECRET`, `GODARK_PASSPHRASE`
+- `GODARK_API_KEY_ID`, `GODARK_PRIVATE_KEY`, `GODARK_PRIVATE_KEY`
 - optional: `GODARK_EDGE_URL`, `GODARK_REST_URL`, `GDX_HPKE_STATIC_PUBLIC_KEY`, `GODARK_ACCOUNT`
 
 1. **Install** — `cargo build --release --examples` from a clone or unzipped bundle.
-2. **REST auth** — each protected request is HMAC-SHA256 signed
-   (`API-Key`, `API-Passphrase`, `API-Timestamp`, `API-Signature`). There is
+2. **REST auth** — each protected request is Ed25519 signed
+   (`API-Key`, `API-Signature`, `API-Timestamp`, `API-Signature`). There is
    no `POST /api/v1/auth/token`. The edge does not return the account; set
    `GODARK_ACCOUNT` (local stack `4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`).
    `GET /api/v1/time`, `/instruments`, and `/rate-limits` stay unsigned.
 3. **WebSocket login** — key-pair login signs `{timestamp}GET/ws/v1` with
-   HMAC-SHA256 and sends `api_key`, passphrase, timestamp, and signature.
+   Ed25519 and sends `api_key`, timestamp, and signature.
    It does not mint a REST access token.
 4. **Subscribe** — channels are `orders`, `positions`, `volume`,
    `open_interest`, `funding_rate`. `/ws/v1` has no `trades` or L2 book.

@@ -3,7 +3,7 @@
 The bundled `godark` crate provides two client surfaces:
 
 - `GodarkClient`: persistent HPKE-encrypted WebSocket trading and push streams.
-- `GodarkRestClient`: HMAC-signed REST, one-shot HPKE-encrypted REST
+- `GodarkRestClient`: Ed25519-signed REST, one-shot HPKE-encrypted REST
   commands and snapshots, encrypted authenticated order lookup, and public
   market-data snapshots.
 
@@ -33,7 +33,7 @@ settlement-specific legacy names are unchanged.
 ## Configuration
 
 API key-pair authentication requires `GODARK_API_KEY_ID`,
-`GODARK_API_SECRET`, and `GODARK_PASSPHRASE`.
+`GODARK_PRIVATE_KEY`, and `GODARK_PRIVATE_KEY`.
 
 Optional overrides:
 
@@ -54,8 +54,8 @@ use godark::{Environment, GodarkClient};
 let config = GodarkClient::builder()
     .environment(Environment::Testnet)
     .api_key_id(std::env::var("GODARK_API_KEY_ID")?)
-    .api_secret(std::env::var("GODARK_API_SECRET")?)
-    .passphrase(std::env::var("GODARK_PASSPHRASE")?)
+    .private_key(std::env::var("GODARK_PRIVATE_KEY")?)
+    .passphrase(std::env::var("GODARK_PRIVATE_KEY")?)
     .build()?;
 
 let mut client = GodarkClient::new(config);
@@ -63,8 +63,8 @@ client.connect().await?;
 println!("account={}", client.account().expect("account after connect"));
 ```
 
-`connect()` signs `GET /ws/v1` with HMAC-SHA256 (empty body) and sends
-`api_key`, passphrase, timestamp, and signature. It does not mint a REST
+`connect()` signs `GET /ws/v1` with Ed25519 (empty body) and sends
+`api_key`, timestamp, and signature. It does not mint a REST
 access token and does not send `key_id:secret:passphrase`.
 
 Channels: `orders`, `positions`, `volume`, `open_interest`, `funding_rate`.
@@ -139,8 +139,8 @@ use godark::{Environment, GodarkRestClient};
 let mut client = GodarkRestClient::builder()
     .environment(Environment::Testnet)
     .api_key_id(std::env::var("GODARK_API_KEY_ID")?)
-    .api_secret(std::env::var("GODARK_API_SECRET")?)
-    .passphrase(std::env::var("GODARK_PASSPHRASE")?)
+    .private_key(std::env::var("GODARK_PRIVATE_KEY")?)
+    .passphrase(std::env::var("GODARK_PRIVATE_KEY")?)
     .account(std::env::var("GODARK_ACCOUNT")?)
     .build()?;
 
