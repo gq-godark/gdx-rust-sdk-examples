@@ -118,8 +118,8 @@ impl Default for TransportConfig {
 #[non_exhaustive]
 pub struct GodarkConfig {
     /// Legacy opaque WebSocket login token (`api_key`). Empty when using
-    /// `api_key_id` + `api_secret` + passphrase (those sign `GET /ws/v1`
-    /// instead of putting the secret on the socket).
+    /// `api_key_id` + `private_key` (those Ed25519-sign `GET /ws/v1`; the
+    /// private key never goes on the socket).
     pub auth_token: String,
     pub base_url: String,
     pub auto_reconnect: bool,
@@ -336,9 +336,7 @@ impl GodarkConfigBuilder {
             match (self.api_key_id, self.private_key, self.api_key) {
                 (Some(id), pem, None) => {
                     let pem = resolve_private_key(pem.as_deref()).ok_or_else(|| {
-                        GodarkError::Config(
-                            "private_key is required when using api_key_id".into(),
-                        )
+                        GodarkError::Config("private_key is required when using api_key_id".into())
                     })?;
                     (String::new(), Some(id), Some(pem))
                 }
@@ -458,14 +456,19 @@ pub fn resolve_private_key(explicit: Option<&str>) -> Option<String> {
             None
         }
     } else {
-        ["GODARK_PRIVATE_KEY", "GDX_PRIVATE_KEY", "GODARK_PRIVATE_KEY_PATH", "GDX_PRIVATE_KEY_PATH"]
-            .into_iter()
-            .find_map(|key| {
-                env::var(key).ok().and_then(|v| {
-                    let trimmed = v.trim().to_string();
-                    (!trimmed.is_empty()).then_some(trimmed)
-                })
+        [
+            "GODARK_PRIVATE_KEY",
+            "GDX_PRIVATE_KEY",
+            "GODARK_PRIVATE_KEY_PATH",
+            "GDX_PRIVATE_KEY_PATH",
+        ]
+        .into_iter()
+        .find_map(|key| {
+            env::var(key).ok().and_then(|v| {
+                let trimmed = v.trim().to_string();
+                (!trimmed.is_empty()).then_some(trimmed)
             })
+        })
     }?;
     if raw.contains("BEGIN") {
         return Some(raw);
@@ -629,42 +632,64 @@ mod tests {
     fn test_builder_api_key_pair() {
         let cfg = GodarkConfigBuilder::new()
             .api_key_id("id")
-            .private_key("-----BEGIN PRIVATE KEY-----
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
 MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
 -----END PRIVATE KEY-----
-")
+",
+            )
             .build()
             .unwrap();
         assert!(cfg.auth_token.is_empty());
         assert_eq!(cfg.api_key_id.as_deref(), Some("id"));
-        assert!(cfg.private_key.as_deref().unwrap_or("").contains("BEGIN PRIVATE KEY"));
+        assert!(cfg
+            .private_key
+            .as_deref()
+            .unwrap_or("")
+            .contains("BEGIN PRIVATE KEY"));
+    }
+
+    const KEY_ENV: [&str; 4] = [
+        "GODARK_PRIVATE_KEY",
+        "GDX_PRIVATE_KEY",
+        "GODARK_PRIVATE_KEY_PATH",
+        "GDX_PRIVATE_KEY_PATH",
+    ];
+
+    fn take_key_env() -> Vec<(&'static str, Option<String>)> {
+        KEY_ENV
+            .iter()
+            .map(|k| {
+                let old = std::env::var(k).ok();
+                std::env::remove_var(k);
+                (*k, old)
+            })
+            .collect()
+    }
+
+    fn restore_key_env(saved: Vec<(&'static str, Option<String>)>) {
+        for (k, v) in saved {
+            match v {
+                Some(v) => std::env::set_var(k, v),
+                None => std::env::remove_var(k),
+            }
+        }
     }
 
     #[test]
-    fn test_builder_api_key_pair_requires_passphrase() {
+    fn test_builder_api_key_id_requires_private_key() {
         let _guard = ENV_LOCK.lock().unwrap();
-        let old_g = std::env::var("GODARK_PASSPHRASE").ok();
-        let old_x = std::env::var("GDX_PASSPHRASE").ok();
-        std::env::remove_var("GODARK_PASSPHRASE");
-        std::env::remove_var("GDX_PASSPHRASE");
-
-        let err = GodarkConfigBuilder::new().api_key_id("id").build().unwrap_err();
+        let saved = take_key_env();
+        let err = GodarkConfigBuilder::new()
+            .api_key_id("id")
+            .build()
+            .unwrap_err();
+        restore_key_env(saved);
         assert!(matches!(err, GodarkError::Config(ref msg) if msg.contains("private_key")));
-
-        if let Some(v) = old_g {
-            std::env::set_var("GODARK_PASSPHRASE", v);
-        } else {
-            std::env::remove_var("GODARK_PASSPHRASE");
-        }
-        if let Some(v) = old_x {
-            std::env::set_var("GDX_PASSPHRASE", v);
-        } else {
-            std::env::remove_var("GDX_PASSPHRASE");
-        }
     }
 
     #[test]
-    fn test_builder_legacy_rejects_passphrase() {
+    fn test_builder_legacy_rejects_private_key() {
         let err = GodarkConfigBuilder::new()
             .api_key("k")
             .private_key("pem")
@@ -674,31 +699,33 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
     }
 
     #[test]
-    fn test_builder_api_key_pair_passphrase_from_env() {
+    fn test_builder_private_key_from_env() {
         let _guard = ENV_LOCK.lock().unwrap();
-        let old_g = std::env::var("GODARK_PASSPHRASE").ok();
-        let old_x = std::env::var("GDX_PASSPHRASE").ok();
-        std::env::remove_var("GODARK_PRIVATE_KEY");
+        let saved = take_key_env();
         std::env::set_var("GDX_PRIVATE_KEY", "env-pem");
-
-        let cfg = GodarkConfigBuilder::new()
-            .api_key_id("id")
-            .build()
-            .unwrap();
+        let cfg = GodarkConfigBuilder::new().api_key_id("id").build();
+        restore_key_env(saved);
+        let cfg = cfg.unwrap();
         assert!(cfg.auth_token.is_empty());
         assert_eq!(cfg.private_key.as_deref(), Some("env-pem"));
-        assert!(!cfg.auth_token.contains("secret"));
+    }
 
-        if let Some(v) = old_g {
-            std::env::set_var("GODARK_PRIVATE_KEY", v);
-        } else {
-            std::env::remove_var("GODARK_PRIVATE_KEY");
-        }
-        if let Some(v) = old_x {
-            std::env::set_var("GDX_PRIVATE_KEY", v);
-        } else {
-            std::env::remove_var("GDX_PRIVATE_KEY");
-        }
+    #[test]
+    fn test_builder_private_key_path_from_env() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let saved = take_key_env();
+        let path = std::env::temp_dir().join(format!("godark-cfg-{}.pem", std::process::id()));
+        std::fs::write(
+            &path,
+            "-----BEGIN PRIVATE KEY-----\nx\n-----END PRIVATE KEY-----\n",
+        )
+        .unwrap();
+        std::env::set_var("GODARK_PRIVATE_KEY_PATH", &path);
+        let cfg = GodarkConfigBuilder::new().api_key_id("id").build();
+        restore_key_env(saved);
+        std::fs::remove_file(&path).ok();
+        let pem = cfg.unwrap().private_key.unwrap_or_default();
+        assert!(pem.starts_with("-----BEGIN PRIVATE KEY-----"), "{pem}");
     }
 
     #[test]
@@ -753,10 +780,12 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
         let err = GodarkConfigBuilder::new()
             .api_key("k")
             .api_key_id("id")
-            .private_key("-----BEGIN PRIVATE KEY-----
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
 MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
 -----END PRIVATE KEY-----
-")
+",
+            )
             .build()
             .unwrap_err();
         assert!(matches!(err, GodarkError::Config(ref msg) if msg.contains("not both")));
@@ -840,10 +869,12 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
 
         let cfg = GodarkConfigBuilder::new()
             .api_key_id("id")
-            .private_key("-----BEGIN PRIVATE KEY-----
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
 MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
 -----END PRIVATE KEY-----
-")
+",
+            )
             .build()
             .unwrap();
         assert_eq!(cfg.base_url, "wss://api.godark-dex.com");
@@ -870,10 +901,12 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
         let cfg = GodarkConfigBuilder::new()
             .environment(Environment::Devnet)
             .api_key_id("id")
-            .private_key("-----BEGIN PRIVATE KEY-----
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
 MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
 -----END PRIVATE KEY-----
-")
+",
+            )
             .build()
             .unwrap();
         assert_eq!(cfg.base_url, "wss://api.devnet.godark-dex.com");
@@ -897,10 +930,12 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
         let cfg = GodarkConfigBuilder::new()
             .environment(Environment::Localnet)
             .api_key_id("id")
-            .private_key("-----BEGIN PRIVATE KEY-----
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
 MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
 -----END PRIVATE KEY-----
-")
+",
+            )
             .build()
             .unwrap();
         assert_eq!(cfg.base_url, "ws://127.0.0.1:13300");
@@ -913,10 +948,12 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
             .environment(Environment::Testnet)
             .hpke_static_public_key_hex("11".repeat(32))
             .api_key_id("id")
-            .private_key("-----BEGIN PRIVATE KEY-----
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
 MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
 -----END PRIVATE KEY-----
-")
+",
+            )
             .build()
             .unwrap();
         assert_eq!(
@@ -944,10 +981,12 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
         let cfg = GodarkConfigBuilder::new()
             .environment(Environment::Testnet)
             .api_key_id("id")
-            .private_key("-----BEGIN PRIVATE KEY-----
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
 MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
 -----END PRIVATE KEY-----
-")
+",
+            )
             .build()
             .unwrap();
         assert_eq!(

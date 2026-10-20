@@ -392,6 +392,10 @@ pub struct PositionsSnapshot {
     /// Echoed from the original `SubscribePositions` request — present on
     /// `Initial` snapshots only.
     pub correlation_id: Option<u128>,
+    /// L2 transactions applied when the snapshot was built. Same counter as
+    /// [`AccountSummaryUpdate::as_of_tx`].
+    #[serde(default)]
+    pub as_of_tx: u64,
 }
 
 /// Unified component health report routed via the trading WS.
@@ -492,33 +496,41 @@ pub struct OpenOrdersSnapshot {
     pub correlation_id: u128,
 }
 
-/// Authoritative account-level margin summary. All amounts are decimal strings.
-/// `free_collateral` is the server-computed amount available to open new orders
-/// (already deducts margin reserved by resting orders), so render it directly
-/// rather than recomputing it.
+/// Authoritative account totals from the sequencer. All amounts are decimal
+/// strings. Render them directly; do not recompute them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountSummary {
+    /// Ledger cash, no unrealized PnL.
     pub cash_balance: String,
+    /// Mark unrealized PnL across open positions (signed).
     pub unrealized_pnl: String,
+    /// `cash_balance` plus unrealized PnL (signed).
     pub equity: String,
+    /// Cash locked by open positions.
     pub position_margin: String,
+    /// Margin locked by resting orders.
     pub order_margin: String,
+    /// `position_margin + order_margin`.
     pub initial_margin: String,
     pub maintenance_margin: String,
+    /// Buying power for a new open.
     pub available: String,
+    /// Cash a withdrawal can take.
     pub withdrawable: String,
+    /// Payouts debited on L2 and not yet paid on L1.
     pub pending_withdrawals: String,
+    /// Lifetime realized PnL against average entry (signed).
     pub realized_pnl: String,
 }
 
-/// Dedicated account-margin push for a user. Emitted whenever collateral,
-/// positions, or resting-order holds change.
+/// Account summary push (`account_update`, proto `AccountSummaryUpdate`).
+/// Emitted whenever collateral, positions, or resting-order holds change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountSummaryUpdate {
     pub account: AccountId,
     /// Sequencer wall-clock timestamp when the summary was computed, ns.
     pub server_timestamp: u64,
-    /// Absent if the sequencer did not include a summary.
+    /// `None` means unknown (plaintext `"summary": null`), not zero.
     pub summary: Option<AccountSummary>,
     /// L2 transactions applied when the summary was computed.
     pub as_of_tx: u64,

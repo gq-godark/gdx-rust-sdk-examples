@@ -1,7 +1,7 @@
 //! REST trading client for the GoDark DEX.
 //!
-//! 1. Protected requests are HMAC-SHA256 signed (`API-Key`, `API-Passphrase`,
-//!    `API-Timestamp`, `API-Signature`). The edge resolves the account from the
+//! 1. Protected requests are Ed25519 signed with the API key's PKCS#8 private
+//!    key (`API-Key`, `API-Timestamp`, `API-Signature`). The edge resolves the account from the
 //!    key and does not mint a JWT. Callers set the account with `.account()`
 //!    or `GODARK_ACCOUNT` / `GDX_ACCOUNT`. Local stack account:
 //!    `4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`.
@@ -274,9 +274,7 @@ impl GodarkRestClientBuilder {
             match (self.api_key_id, self.private_key, self.api_key) {
                 (Some(id), pem, None) => {
                     let pem = resolve_private_key(pem.as_deref()).ok_or_else(|| {
-                        GodarkError::Config(
-                            "private_key is required when using api_key_id".into(),
-                        )
+                        GodarkError::Config("private_key is required when using api_key_id".into())
                     })?;
                     (Some(id), Some(pem), None)
                 }
@@ -443,7 +441,7 @@ impl GodarkRestClient {
         }
         self.signer.as_ref().ok_or_else(|| {
             GodarkError::Config(
-                "REST requests are HMAC-signed with api_key_id, api_secret, and passphrase".into(),
+                "REST requests are Ed25519-signed with api_key_id and private_key".into(),
             )
         })
     }
@@ -456,7 +454,7 @@ impl GodarkRestClient {
     pub async fn connect(&mut self) -> Result<(), GodarkError> {
         if self.signer.is_none() {
             return Err(GodarkError::Config(
-                "REST requests are HMAC-signed with api_key_id, api_secret, and passphrase; legacy api_key cannot sign"
+                "REST requests are Ed25519-signed with api_key_id and private_key; legacy api_key cannot sign"
                     .into(),
             ));
         }
@@ -1320,16 +1318,18 @@ mod tests {
         restore_env(saved);
     }
 
+    const TEST_PEM: &str = "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+-----END PRIVATE KEY-----
+";
+
     #[test]
-    fn builder_accepts_id_secret_with_passphrase() {
+    fn builder_accepts_key_id_with_pem() {
         let _guard = ENV_LOCK.lock().unwrap();
         let saved = clear_env(&["GODARK_ACCOUNT", "GDX_ACCOUNT"]);
         let c = GodarkRestClient::builder()
             .api_key_id("id")
-            .private_key("-----BEGIN PRIVATE KEY-----
-MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
------END PRIVATE KEY-----
-")
+            .private_key(TEST_PEM)
             .build()
             .unwrap();
         assert!(c.account().is_none());
@@ -1337,9 +1337,32 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
     }
 
     #[test]
-    fn builder_id_secret_requires_passphrase() {
+    fn builder_reads_pem_from_path() {
+        let path = std::env::temp_dir().join(format!("godark-test-{}.pem", std::process::id()));
+        std::fs::write(&path, TEST_PEM).unwrap();
+        let built = GodarkRestClient::builder()
+            .api_key_id("id")
+            .private_key(path.to_string_lossy())
+            .build();
+        std::fs::remove_file(&path).ok();
+        assert!(built.is_ok(), "{:?}", built.err());
+
+        let missing = GodarkRestClient::builder()
+            .api_key_id("id")
+            .private_key("/nonexistent/godark.pem")
+            .build();
+        assert!(matches!(missing, Err(GodarkError::Config(_))));
+    }
+
+    #[test]
+    fn builder_key_id_requires_private_key() {
         let _guard = ENV_LOCK.lock().unwrap();
-        let saved = clear_env(&["GODARK_PRIVATE_KEY", "GDX_PRIVATE_KEY"]);
+        let saved = clear_env(&[
+            "GODARK_PRIVATE_KEY",
+            "GDX_PRIVATE_KEY",
+            "GODARK_PRIVATE_KEY_PATH",
+            "GDX_PRIVATE_KEY_PATH",
+        ]);
         let res = GodarkRestClient::builder().api_key_id("id").build();
         assert!(matches!(
             res,
@@ -1349,7 +1372,7 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
     }
 
     #[test]
-    fn builder_legacy_rejects_passphrase() {
+    fn builder_legacy_rejects_private_key() {
         let res = GodarkRestClient::builder()
             .api_key("k")
             .private_key("pem")

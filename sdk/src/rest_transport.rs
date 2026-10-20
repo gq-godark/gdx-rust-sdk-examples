@@ -49,9 +49,11 @@ pub struct RestSigner {
 impl RestSigner {
     /// `key_id` is `gdk_` plus 32 hex digits. `private_key_pem` is PKCS#8 PEM.
     pub fn from_pem(key_id: impl Into<String>, private_key_pem: &str) -> Result<Self> {
-        let signing_key = <SigningKey as ed25519_dalek::pkcs8::DecodePrivateKey>::from_pkcs8_pem(private_key_pem).map_err(|e| {
-            GodarkError::Config(format!("invalid Ed25519 PKCS#8 private key: {e}"))
-        })?;
+        let signing_key =
+            <SigningKey as ed25519_dalek::pkcs8::DecodePrivateKey>::from_pkcs8_pem(private_key_pem)
+                .map_err(|e| {
+                    GodarkError::Config(format!("invalid Ed25519 PKCS#8 private key: {e}"))
+                })?;
         Ok(Self {
             key_id: key_id.into(),
             signing_key,
@@ -357,7 +359,8 @@ mod tests {
 
     #[test]
     fn signature_matches_edge_preimage() {
-        let key = <SigningKey as ed25519_dalek::pkcs8::DecodePrivateKey>::from_pkcs8_pem(PEM).unwrap();
+        let key =
+            <SigningKey as ed25519_dalek::pkcs8::DecodePrivateKey>::from_pkcs8_pem(PEM).unwrap();
         let sig = sign_request(&key, 1_700_000_000_000, "POST", "/api/v1/orders", b"{}");
         assert_eq!(
             sig,

@@ -23,9 +23,9 @@ use crate::proto_bridge::{self, EdgeMessage};
 use crate::session::CryptoSession;
 use crate::transport::{EdgeTransport, TransportEvent};
 use crate::types::{
-    AccountId, AccountMarginUpdate, AccountSummary, AccountSummaryUpdate, BalanceUpdate, Confirmation,
-    FundingRateUpdate, LeverageSettings, OpenOrderRow, OpenOrdersSnapshot, OrderAck, OrderRow,
-    OrderUpdate, PositionsSnapshot, ReconnectEvent, SystemHealthUpdate,
+    AccountId, AccountMarginUpdate, AccountSummary, AccountSummaryUpdate, BalanceUpdate,
+    Confirmation, FundingRateUpdate, LeverageSettings, OpenOrderRow, OpenOrdersSnapshot, OrderAck,
+    OrderRow, OrderUpdate, PositionsSnapshot, ReconnectEvent, SystemHealthUpdate,
 };
 use crate::wire;
 
@@ -42,6 +42,34 @@ struct PlaceOutcomeState {
     next_token: u64,
     waiters: Vec<PlaceOutcomeWaiter>,
     recent: VecDeque<OrderUpdate>,
+}
+
+/// Removes an encrypted-command waiter when its caller returns or is dropped.
+struct AckWaiterGuard<'a> {
+    waiters: &'a Mutex<HashMap<u128, oneshot::Sender<Value>>>,
+    key: u128,
+}
+
+impl Drop for AckWaiterGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut waiters) = self.waiters.lock() {
+            waiters.remove(&self.key);
+        }
+    }
+}
+
+/// Removes a place-outcome waiter when its caller returns or is dropped.
+struct PlaceWaiterGuard<'a> {
+    state: &'a Mutex<PlaceOutcomeState>,
+    token: u64,
+}
+
+impl Drop for PlaceWaiterGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.waiters.retain(|waiter| waiter.token != self.token);
+        }
+    }
 }
 
 pub struct GodarkClient {
@@ -80,7 +108,7 @@ pub struct GodarkClient {
     /// Serializes HPKE encrypt + WS send so ciphertext nonces hit the wire
     /// in order under concurrent place/cancel/modify.
     encrypted_send_lock: Arc<AsyncMutex<()>>,
-    /// JWT minted for WebSocket login.
+    /// Legacy opaque login token, when used. Unset for API-key login.
     access_token: Arc<Mutex<Option<String>>>,
 }
 
@@ -456,6 +484,10 @@ impl GodarkClient {
         } else {
             None
         };
+        let _outcome_guard = outcome.as_ref().map(|(token, _)| PlaceWaiterGuard {
+            state: &self.place_outcomes,
+            token: *token,
+        });
         let ack = match self
             .send_encrypted_order("place", symbol_id, &plaintext, &corr_id)
             .await
@@ -1000,6 +1032,7 @@ impl GodarkClient {
             GodarkError::Config("encrypted command requires non-zero correlation_id".into())
         })?;
         let (tx, rx) = oneshot::channel();
+        let _waiter_guard;
 
         // Encrypt + register waiter + send under one lock so concurrent callers
         // cannot interleave HPKE send nonces on the wire.
@@ -1049,15 +1082,12 @@ impl GodarkClient {
                 })?;
                 waiters.insert(corr_key, tx);
             }
+            _waiter_guard = AckWaiterGuard {
+                waiters: &self.encrypted_ack_waiters,
+                key: corr_key,
+            };
 
-            if let Err(err) = self.transport.lock().await.send_binary(frame).await {
-                let _ = self
-                    .encrypted_ack_waiters
-                    .lock()
-                    .ok()
-                    .and_then(|mut w| w.remove(&corr_key));
-                return Err(err);
-            }
+            self.transport.lock().await.send_binary(frame).await?;
         }
 
         let cmd_to = self.config.transport.command_timeout;
@@ -1066,16 +1096,9 @@ impl GodarkClient {
             Ok(Err(_)) => Err(GodarkError::Connection(
                 "encrypted command ack cancelled".into(),
             )),
-            Err(_) => {
-                let _ = self
-                    .encrypted_ack_waiters
-                    .lock()
-                    .ok()
-                    .and_then(|mut w| w.remove(&corr_key));
-                Err(GodarkError::Timeout(format!(
-                    "Command timed out after {cmd_to:?}"
-                )))
-            }
+            Err(_) => Err(GodarkError::Timeout(format!(
+                "Command timed out after {cmd_to:?}"
+            ))),
         }
     }
 
@@ -1482,7 +1505,9 @@ impl GodarkClient {
                             .unwrap_or_default();
                         if let Some((balance, margin)) = parse_cleartext_account_update(&val, acct)
                         {
-                            let _ = balance_tx.send(balance).await;
+                            if let Some(balance) = balance {
+                                let _ = balance_tx.send(balance).await;
+                            }
                             let _ = account_margin_tx.send(margin).await;
                         }
                     }
@@ -1822,8 +1847,8 @@ fn timestamp_ns() -> u64 {
 
 /// Legacy opaque `api_key` sent as the WebSocket login token.
 ///
-/// Key-triple clients do not use this path: they sign `GET /ws/v1` and send
-/// the API key, passphrase, timestamp, and signature.
+/// API-key clients do not use this path: they Ed25519-sign `GET /ws/v1` and
+/// send the API key id, timestamp, and signature.
 async fn resolve_ws_login_token(config: &GodarkConfig) -> Result<String, GodarkError> {
     if config.auth_token.is_empty() {
         return Err(GodarkError::Config(
@@ -1840,11 +1865,14 @@ async fn establish_transport_connection(
     account_slot: &Arc<Mutex<Option<AccountId>>>,
     access_token: &Arc<Mutex<Option<String>>>,
 ) -> Result<mpsc::Receiver<TransportEvent>, GodarkError> {
-    let signed = config
-        .api_key_id
-        .as_ref()
-        .zip(config.private_key.as_ref())
-        .map(|(id, pem)| (id.clone(), pem.clone()));
+    let signed = match config.api_key_id.as_ref().zip(config.private_key.as_ref()) {
+        Some((id, pem)) => {
+            let key = <ed25519_dalek::SigningKey as ed25519_dalek::pkcs8::DecodePrivateKey>::from_pkcs8_pem(pem)
+                .map_err(|e| GodarkError::Config(format!("invalid Ed25519 private key: {e}")))?;
+            Some((id.clone(), key))
+        }
+        None => None,
+    };
     let login_token = if signed.is_none() {
         resolve_ws_login_token(config).await?
     } else {
@@ -1872,13 +1900,11 @@ async fn establish_transport_connection(
         return Err(err);
     }
 
-    let auth_result = match if let Some((id, pem)) = signed {
+    let auth_result = match if let Some((id, key)) = signed {
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|e| GodarkError::Authentication(e.to_string()))?
             .as_millis() as i64;
-        let key = <ed25519_dalek::SigningKey as ed25519_dalek::pkcs8::DecodePrivateKey>::from_pkcs8_pem(&pem)
-            .map_err(|e| GodarkError::Config(format!("invalid Ed25519 private key: {e}")))?;
         let sig = crate::rest_transport::sign_request(&key, ts, "GET", "/ws/v1", b"");
         transport.authenticate_signed(&id, ts, &sig).await
     } else {
@@ -2406,10 +2432,11 @@ fn json_str<'a>(msg: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 /// Map the public plaintext `account_update` onto the balance and margin receivers.
+/// A `null` summary is unknown, so it yields no balance update.
 fn parse_cleartext_account_update(
     msg: &Value,
     account: AccountId,
-) -> Option<(BalanceUpdate, AccountMarginUpdate)> {
+) -> Option<(Option<BalanceUpdate>, AccountMarginUpdate)> {
     if msg.get("type").and_then(Value::as_str) != Some("account_update") {
         return None;
     }
@@ -2428,23 +2455,22 @@ fn parse_cleartext_account_update(
             maintenance_margin: json_str(v, "maintenance_margin").unwrap_or("0").to_string(),
             available: json_str(v, "available").unwrap_or("0").to_string(),
             withdrawable: json_str(v, "withdrawable").unwrap_or("0").to_string(),
-            pending_withdrawals: json_str(v, "pending_withdrawals").unwrap_or("0").to_string(),
+            pending_withdrawals: json_str(v, "pending_withdrawals")
+                .unwrap_or("0")
+                .to_string(),
             realized_pnl: json_str(v, "realized_pnl").unwrap_or("0").to_string(),
         })
     });
-    let wallet = summary
-        .as_ref()
-        .map(|s| s.cash_balance.clone())
-        .unwrap_or_else(|| "0".to_string());
+    let balance = summary.as_ref().map(|s| BalanceUpdate {
+        account,
+        balance_raw: 0,
+        timestamp,
+        balance: s.cash_balance.clone(),
+        signed_balance_8dp: 0,
+        free_collateral_8dp: 0,
+    });
     Some((
-        BalanceUpdate {
-            account,
-            balance_raw: 0,
-            timestamp,
-            balance: wallet,
-            signed_balance_8dp: 0,
-            free_collateral_8dp: 0,
-        },
+        balance,
         AccountSummaryUpdate {
             account,
             server_timestamp: timestamp,
@@ -2839,6 +2865,25 @@ mod tests {
             "map must be cleared"
         );
         assert!(rx.await.is_err(), "oneshot must be cancelled by clear");
+    }
+
+    #[test]
+    fn dropped_callers_remove_their_waiters() {
+        let client = GodarkClient::new(test_config());
+        let (tx, _rx) = oneshot::channel();
+        client.encrypted_ack_waiters.lock().unwrap().insert(7, tx);
+        drop(AckWaiterGuard {
+            waiters: &client.encrypted_ack_waiters,
+            key: 7,
+        });
+        assert!(client.encrypted_ack_waiters.lock().unwrap().is_empty());
+
+        let (token, _receiver) = client.register_place_outcome_waiter().unwrap();
+        drop(PlaceWaiterGuard {
+            state: &client.place_outcomes,
+            token,
+        });
+        assert!(client.place_outcomes.lock().unwrap().waiters.is_empty());
     }
 
     #[test]
@@ -3252,6 +3297,28 @@ mod tests {
         assert_eq!(summary.order_margin, "1");
         assert_eq!(summary.cash_balance, "10.5");
         assert_eq!(mar.server_timestamp, 42);
+
+        event_tx
+            .send(TransportEvent::AccountUpdate(json!({
+                "type": "account_update",
+                "account_mode": "CLASSIC",
+                "quote": "USDC",
+                "summary": null,
+                "balances": [],
+                "timestamp": "43"
+            })))
+            .await
+            .expect("send null summary");
+        let unknown = tokio::time::timeout(Duration::from_millis(200), mar_rx.recv())
+            .await
+            .expect("margin timeout")
+            .expect("margin");
+        assert!(unknown.summary.is_none(), "null summary is unknown");
+        assert_eq!(unknown.server_timestamp, 43);
+        assert!(
+            bal_rx.try_recv().is_err(),
+            "a null summary must not publish a zero balance"
+        );
     }
 
     #[tokio::test]
@@ -3610,29 +3677,33 @@ mod tests {
     fn debug_output_redacts_secrets() {
         let config = GodarkClient::builder()
             .api_key_id("gdk_00112233445566778899aabbccddeeff")
-            .private_key("-----BEGIN PRIVATE KEY-----
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
 MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
 -----END PRIVATE KEY-----
-")
+",
+            )
             .build()
             .unwrap();
         let client = GodarkClient::new(config.clone());
         *client.access_token.lock().unwrap() = Some("jwt-token-value".into());
         for rendered in [format!("{config:?}"), format!("{client:?}")] {
-            for secret in ["super-secret-value", "pass-phrase-value", "jwt-token-value"] {
+            for secret in ["MC4CAQAw", "jwt-token-value"] {
                 assert!(!rendered.contains(secret), "{secret} leaked: {rendered}");
             }
             assert!(rendered.contains("gdk_00112233445566778899aabbccddeeff"));
         }
         let builder = GodarkClient::builder()
             .api_key("legacy-token-value")
-            .private_key("-----BEGIN PRIVATE KEY-----
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
 MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
 -----END PRIVATE KEY-----
-");
+",
+            );
         let rendered = format!("{builder:?}");
         assert!(!rendered.contains("legacy-token-value"), "{rendered}");
-        assert!(!rendered.contains("super-secret-value"), "{rendered}");
+        assert!(!rendered.contains("MC4CAQAw"), "{rendered}");
         let legacy = GodarkClient::builder()
             .api_key("legacy-token-value")
             .build()

@@ -14,10 +14,10 @@ use crate::generated::edge::v1 as edge;
 use crate::generated::health::v1 as health;
 use crate::generated::sequencer::v1 as sequencer;
 use crate::types::{
-    AccountId, AccountSummary, AccountSummaryUpdate, BalanceUpdate, CountAck,
-    FundingRateUpdate, LeverageSetting, LeverageSettings, OpenOrderRow, OpenOrdersSnapshot,
-    OrderRow, OrderUpdate, PlaceOrderOptions, PositionRow, PositionsSnapshot,
-    PositionsSnapshotSource, SystemHealthUpdate, TpslAck,
+    AccountId, AccountSummary, AccountSummaryUpdate, BalanceUpdate, CountAck, FundingRateUpdate,
+    LeverageSetting, LeverageSettings, OpenOrderRow, OpenOrdersSnapshot, OrderRow, OrderUpdate,
+    PlaceOrderOptions, PositionRow, PositionsSnapshot, PositionsSnapshotSource, SystemHealthUpdate,
+    TpslAck,
 };
 
 /// Encode a correlation id (16 raw UUID bytes, big-endian layout) as the
@@ -1186,6 +1186,7 @@ pub fn parse_positions_snapshot(
         server_timestamp: msg.server_timestamp,
         source: parse_positions_snapshot_source(msg.source),
         correlation_id: msg.correlation_id.as_deref().map(correlation_id_to_u128),
+        as_of_tx: msg.as_of_tx,
     })
 }
 
@@ -2904,7 +2905,7 @@ mod tests {
             server_timestamp: 1_700_000_001,
             source: 2, // Periodic
             correlation_id: Some(vec![0xde, 0xad, 0xbe, 0xef]),
-            as_of_tx: 0,
+            as_of_tx: 77,
         };
         match parse_sequencer_to_edge_message(&snap.encode_to_vec(), "positions_snapshot")
             .expect("parse")
@@ -2914,6 +2915,7 @@ mod tests {
                 assert_eq!(p.source, PositionsSnapshotSource::Periodic);
                 assert_eq!(p.server_timestamp, 1_700_000_001);
                 assert_eq!(p.correlation_id, Some(0xefbe_adde));
+                assert_eq!(p.as_of_tx, 77);
                 assert_eq!(p.rows.len(), 1);
                 assert_eq!(p.rows[0].symbol_id, 7);
                 assert_eq!(p.rows[0].side, Side::Buy);

@@ -54,9 +54,24 @@ login returns `account`. REST does not: the edge resolves it from the API key,
 so set `.account(...)` or `GODARK_ACCOUNT`. The local-stack account is
 `4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`.
 
-WebSocket login signs `GET /ws/v1` (Ed25519, empty body) and sends `api_key`,
-`timestamp` (unix milliseconds), and `signature`. It does not mint an access
-token. Legacy `api_key` is still sent as the login token.
+## Credentials
+
+An API key is an id (`gdk_` + 32 hex digits) and an Ed25519 private key in
+PKCS#8 PEM. The edge stores only the public key. There is no secret,
+passphrase, or access token.
+
+- `.api_key_id("gdk_...")` sets the id.
+- `.private_key(..)` takes the PEM text or a path to the PEM file. When it is
+  not called, the builder reads `GODARK_PRIVATE_KEY` / `GDX_PRIVATE_KEY` (PEM
+  text or path), then `GODARK_PRIVATE_KEY_PATH` / `GDX_PRIVATE_KEY_PATH`.
+- The examples and live tests read the id from `GODARK_API_KEY_ID` /
+  `GDX_API_KEY_ID`.
+- `Debug` output never shows the private key.
+
+WebSocket login signs `{timestamp}GET/ws/v1` (empty body) and sends `api_key`,
+`timestamp` (unix milliseconds), and `signature`. The private key never goes
+on the socket. The legacy `.api_key(token)` login is kept for old edges only;
+current edges do not accept it.
 
 Pin the sequencer static public key (64 hex):
 
@@ -66,7 +81,7 @@ use godark::{Environment, GodarkClient};
 let config = GodarkClient::builder()
     .environment(Environment::Localnet)
     .api_key_id("gdk_...")
-    .private_key(include_str!("key.pem"))
+    .private_key("./api-key.pem")
     .hpke_static_public_key_hex(std::env::var("GDX_HPKE_STATIC_PUBLIC_KEY")?)
     .build()?;
 ```
@@ -82,6 +97,20 @@ or `GDX_HPKE_STATIC_PUBLIC_KEY`.
 
 Balances come from sequencer `BalanceUpdateMessage` / encrypted
 `balance_and_position` (trading collateral `balance_raw`).
+
+## Account summary
+
+`take_account_margin_receiver()` and REST `get_account()` yield
+`AccountSummaryUpdate { account, server_timestamp, summary, as_of_tx }`.
+`summary` is an `AccountSummary` with decimal strings: `cash_balance`,
+`unrealized_pnl`, `equity`, `position_margin`, `order_margin`,
+`initial_margin`, `maintenance_margin`, `available`, `withdrawable`,
+`pending_withdrawals`, `realized_pnl`. The encrypted push and the plaintext
+`account_update` frame both feed it. A plaintext `"summary": null` means the
+totals are not known yet: `summary` is `None` and no balance update is sent.
+`as_of_tx` (also on `PositionsSnapshot`) is the count of L2 transactions
+applied when the values were computed. The old names `AccountMarginUpdate` and
+`AccountMarginSummary` remain as type aliases.
 
 Prices and sizes on place / modify / mass-quote / batch-modify / TP-SL /
 `quote_notional` / `min_fill_size` / triggers are **decimal strings only**
@@ -105,8 +134,8 @@ no `POST /api/v1/auth/token` and no `Authorization: Bearer` header.
 The signed bytes are the decimal timestamp, the HTTP method, the full path
 including the query string, then the raw body. An empty body contributes no
 bytes. The edge allows 5 seconds of clock skew. Sign the path the client
-requests (`/api/v1/orders`), not a stripped suffix. Set `GDX_API_KEY_ID` and
-`GDX_PRIVATE_KEY` (PEM text or a path to a PEM file).
+requests (`/api/v1/orders`), not a stripped suffix. The REST builder rejects a
+private key that is not valid PKCS#8 Ed25519 PEM.
 
 `GET /api/v1/time`, `GET /api/v1/instruments`, and `GET /api/v1/rate-limits`
 stay unsigned. `/api/v1/auth/me` is a browser-session route; this SDK does not
@@ -124,10 +153,65 @@ Live snapshot reads (same envelope, `request_type` snake_case in the header):
 |---|---|---|---|
 | `get_open_orders()` | `POST /api/v1/openOrders` | `get_open_orders` | `open_orders_snapshot` |
 | `get_positions()` | `POST /api/v1/positions` | `get_positions` | `positions_snapshot` |
-| `get_account()` | `POST /api/v1/account` | `get_account` | `account_margin_update` |
+| `get_account()` | `POST /api/v1/account` | `get_account` | `account_update` (`AccountSummaryUpdate`) |
 | `get_order()` / `get_order_by_client_id()` | `POST /api/v1/orders` | `get_order` | `get_order` (`OrderRow`) |
 
-`PlaceOrderOptions::client_order_id` is sealed inside `PlaceOrderInput`. Get-by-client-id sends encrypted Get Order with that id and `order_id` unset. Cancel-by-client-id is that query followed by cancel of the returned venue id. A place that times out or disconnects before a definitive ack queries Get Order by the client id: a row is returned, a confirmed miss is `GodarkError::PlaceAbsent` (safe to retry), and a failed query is `GodarkError::UnknownOutcome` (do not retry the place). Unknown orders and orders owned by someone else are both `GodarkError::NotFound`. Disconnect does not cancel orders.
+A whole-request reject of `mass_quote`, `batch_cancel`, or `batch_modify` is
+`GodarkError::Order` on REST and WebSocket alike (non-zero top-level
+`error_code`, a plain rejected ack, or a non-zero envelope `code`).
+
+## Private orders
+
+`PlaceOrderOptions::client_order_id` (REST: the `client_order_id` argument) is
+sealed inside `PlaceOrderInput`.
+
+- A present id is trimmed and must be 1–64 characters of `[A-Za-z0-9_-]`. A
+  blank or invalid id is `GodarkError::InvalidInput` before anything is sent.
+  Omit the field for no client id.
+- While the order is live, and for 24 h after it fills or is cancelled, the id
+  is locked. A second place with the same id returns the original order and
+  places nothing. Use a new id per order.
+- After an admission reject the id is free again. Until it is reused, Get
+  Order by that id returns a row with order id `0`, status `REJECTED`, and
+  `reject_reason_code`. Order id `0` on any other status is a malformed reply.
+- A fired stop parent is `OrderStatus::Triggered`, terminal, and counts as a
+  placed order. `triggered_order_id` is the child venue id (the child has no
+  client id). The stream for a fired stop is `NEW`, then `TRIGGERED`.
+- `cancel_order_by_client_id` loads the row with Get Order, cancels on the
+  row's symbol (the `symbol` argument is a fallback), and refuses a
+  `Filled`, `Cancelled`, `Rejected`, or `Triggered` row with
+  `GodarkError::InvalidInput`.
+- `get_order` / `get_order_by_client_id` return `OrderRow`, including
+  `avg_fill_price`, `trading_fee`, and `realized_pnl`. A reply with a non-zero
+  business or system code is not a row, even when the outcome says applied.
+  `ORDER_NOT_FOUND` (2003) is `GodarkError::NotFound`; unknown orders and
+  orders owned by another account are not distinguished.
+
+Place recovery. These place failures are an unknown outcome: HTTP 408, 500,
+502, 503, and 504, transport errors, WebSocket disconnects, and timeouts. HTTP
+400, 401, 403, and 404 and sequencer rejects are definitive and returned as is.
+On an unknown outcome the SDK does not place again:
+
+| Place had a client id? | Get Order by client id | Result |
+|---|---|---|
+| yes | row found (any live or terminal status, incl. `Triggered`) | `Ok(OrderAck)` for that order |
+| yes | `REJECTED` row (order id `0`) | `GodarkError::Order` with the catalog name, for example `PRICE_DEVIATION_TOO_LARGE` |
+| yes | `ORDER_NOT_FOUND` | `GodarkError::PlaceAbsent` — safe to place again with the same id |
+| yes | query fails | `GodarkError::UnknownOutcome` — do not place again |
+| no | — | `GodarkError::UnknownOutcome` — do not place again |
+
+On WebSocket, recovery waits up to one command timeout for auto-reconnect
+before it queries. The REST client timeout is 45 s, so the edge's 30 s HTTP 408
+reaches recovery.
+
+WebSocket details:
+
+- An encrypted command ack completes only the waiter with the same
+  correlation id. An unmatched ack completes nothing.
+- The client answers edge `{"op":"ping","id":X}` with `{"op":"pong","id":X}`
+  through the same write queue as every other frame.
+- A dropped or timed-out call removes its waiter.
+- Disconnect does not cancel orders. There is no cancel-on-disconnect.
 
 ## Testing
 
@@ -135,4 +219,19 @@ Live snapshot reads (same envelope, `request_type` snake_case in the header):
 cargo test
 ```
 
-Live tests: `GDX_LIVE_EDGE=1` plus API credentials, `--ignored`.
+Live tests are `#[ignore]` and gated on `GDX_LIVE_EDGE=1`:
+
+```bash
+GDX_LIVE_EDGE=1 GDX_EDGE_URL=ws://127.0.0.1:13300 GDX_REST_URL=http://127.0.0.1:13300 \
+  GDX_API_KEY_ID=gdk_... GDX_PRIVATE_KEY_PATH=./api-key.pem GDX_ACCOUNT=<account> \
+  GDX_HPKE_STATIC_PUBLIC_KEY=<64 hex> \
+  cargo test --test ws_live_integration --test rest_live_integration -- --ignored --test-threads=1
+```
+
+Use the key the edge issued. On a local stack, `POST /internal/dev/api-keys`
+returns `{keys:[{account,key_id,private_key}]}`; users created through
+`/internal/dev/users` need a `dynamic_user_id` that starts with `scale-key-`.
+`GDX_LIVE_TWO_ACCOUNT=1 cargo test --test two_account_live_fill -- --ignored`
+provisions two such users itself. Live prices come from `GDX_LIVE_PRICE` or
+the local mock oracle in Prometheus, and are rounded to the tick from
+`/api/v1/instruments`. Quantities are lot multiples above the minimum notional.

@@ -174,7 +174,7 @@ mod tests {
 
         let mut rejected_row = row("0");
         rejected_row.order_status = OrderStatus::Rejected;
-        rejected_row.reject_reason_code = Some(2011);
+        rejected_row.reject_reason_code = Some(2007);
         let rejected_recovery = recover_unconfirmed_place(
             Some("bot-1"),
             GodarkError::Timeout("ack".into()),
@@ -185,7 +185,8 @@ mod tests {
         assert!(
             matches!(
                 &rejected_recovery,
-                GodarkError::Order { error_code: Some(code), .. } if code == "2011"
+                GodarkError::Order { error_code: Some(code), .. }
+                    if code == "PRICE_DEVIATION_TOO_LARGE"
             ),
             "{rejected_recovery:?}"
         );

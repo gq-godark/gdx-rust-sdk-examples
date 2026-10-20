@@ -4,6 +4,7 @@
 //! strings are hand-authored in `order_error_reasons.rs`.
 
 use crate::error::GodarkError;
+use crate::generated::common::v1::OrderErrorCode;
 pub use crate::order_error_catalog::{OrderErrorEntry, ORDER_ERROR_CODES};
 
 /// Look up an entry by its numeric wire code.
@@ -55,6 +56,22 @@ pub(crate) fn make_order_error_from_code(
                 user_message: Some(entry.reason.to_string()),
             };
         }
+    }
+    let proto_name = i32::try_from(raw)
+        .ok()
+        .and_then(|v| OrderErrorCode::try_from(v).ok())
+        .filter(|c| *c != OrderErrorCode::Unspecified)
+        .and_then(|c| {
+            c.as_str_name()
+                .strip_prefix("ORDER_ERROR_CODE_")
+                .map(str::to_string)
+        });
+    if let Some(symbolic) = proto_name {
+        return GodarkError::Order {
+            message: format!("order rejected ({symbolic}, code={raw}){detail_suffix}"),
+            error_code: Some(symbolic),
+            user_message: None,
+        };
     }
     GodarkError::Order {
         message: format!("order rejected{detail_suffix}"),
@@ -108,7 +125,7 @@ mod tests {
 
     #[test]
     fn retail_trade_catalog_omits_frozen_mpc_era_codes() {
-        assert_eq!(ORDER_ERROR_CODES.len(), 39);
+        assert_eq!(ORDER_ERROR_CODES.len(), 40);
         for code in [1001, 1006, 3001, 3013] {
             assert!(
                 find(code).is_none(),
@@ -159,6 +176,31 @@ mod tests {
             }
             other => panic!("expected Order, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn proto_code_without_reason_keeps_its_name() {
+        assert_eq!(
+            find(2039).map(|e| e.symbolic),
+            Some("PRICE_BEYOND_BANKRUPTCY")
+        );
+        let err = make_order_error_from_code(Some(3016), None);
+        match err {
+            GodarkError::Order {
+                message,
+                error_code,
+                ..
+            } => {
+                assert_eq!(error_code.as_deref(), Some("ACCOUNT_BACKLOG_FULL"));
+                assert!(message.contains("code=3016"), "{message}");
+            }
+            other => panic!("expected Order, got {other:?}"),
+        }
+        let unknown = make_order_error_from_code(Some(7777), None);
+        assert!(matches!(
+            unknown,
+            GodarkError::Order { error_code: Some(ref c), .. } if c == "7777"
+        ));
     }
 
     #[test]
