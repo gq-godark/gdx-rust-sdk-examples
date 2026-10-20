@@ -231,7 +231,6 @@ GDX_LIVE_EDGE=1 GDX_EDGE_URL=ws://127.0.0.1:13300 GDX_REST_URL=http://127.0.0.1:
 Use the key the edge issued. On a local stack, `POST /internal/dev/api-keys`
 returns `{keys:[{account,key_id,private_key}]}`; users created through
 `/internal/dev/users` need a `dynamic_user_id` that starts with `scale-key-`.
-`GDX_LIVE_TWO_ACCOUNT=1 cargo test --test two_account_live_fill -- --ignored`
-provisions two such users itself. Live prices come from `GDX_LIVE_PRICE` or
+Live prices come from `GDX_LIVE_PRICE` or
 the local mock oracle in Prometheus, and are rounded to the tick from
 `/api/v1/instruments`. Quantities are lot multiples above the minimum notional.
