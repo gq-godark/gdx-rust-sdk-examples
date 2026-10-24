@@ -471,6 +471,9 @@ pub fn resolve_private_key(explicit: Option<&str>) -> Option<String> {
         })
     }?;
     if raw.contains("BEGIN") {
+        if !raw.contains('\n') {
+            return Some(raw.replace("\\n", "\n"));
+        }
         return Some(raw);
     }
     if let Ok(s) = std::fs::read_to_string(&raw) {
@@ -647,6 +650,25 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
             .as_deref()
             .unwrap_or("")
             .contains("BEGIN PRIVATE KEY"));
+    }
+
+    #[test]
+    fn one_line_escaped_pem_signs() {
+        let multi = "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f\n-----END PRIVATE KEY-----\n";
+        let one = multi.replace('\n', "\\n");
+        let resolved = resolve_private_key(Some(&one)).expect("pem");
+        assert_eq!(resolved, multi);
+        use ed25519_dalek::pkcs8::DecodePrivateKey;
+        use ed25519_dalek::{Signer, SigningKey};
+        let sign = |pem: &str| {
+            SigningKey::from_pkcs8_pem(pem)
+                .expect("key")
+                .sign(b"1700000000000GET/ws/v1")
+                .to_bytes()
+        };
+        assert_eq!(sign(&resolved), sign(multi));
+        let v2 = "-----BEGIN PRIVATE KEY-----\nMFECAQEwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f\ngSEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=\n-----END PRIVATE KEY-----\n";
+        assert_eq!(sign(v2), sign(multi));
     }
 
     const KEY_ENV: [&str; 4] = [

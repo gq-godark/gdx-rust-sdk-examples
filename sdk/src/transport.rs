@@ -48,12 +48,19 @@ fn normalize_inbound_value(val: &Value) -> Value {
         "pong" if code == 0 => serde_json::json!({ "type": "pong" }),
         "login" => {
             if code != 0 {
-                serde_json::json!({
+                let mut auth = serde_json::json!({
                     "type": "auth_result",
                     "success": false,
                     "error": resolved_err("authentication failed"),
                     "error_code": admit_code
-                })
+                });
+                if let Some(retry_after_ms) = data
+                    .and_then(|v| v.get("retry_after_ms"))
+                    .cloned()
+                {
+                    auth["retry_after_ms"] = retry_after_ms;
+                }
+                auth
             } else if let Some(d) = data.and_then(|v| v.as_object()) {
                 serde_json::json!({
                     "type": "auth_result",
@@ -118,14 +125,40 @@ fn normalize_inbound_value(val: &Value) -> Value {
             }
         }
         "order.place" | "order.cancel" | "order.modify" | "order.mass_quote"
-        | "order.batch_cancel" | "order.batch_modify" => {
+        | "order.batch_cancel" | "order.batch_modify" | "order.encrypted" => {
+            // Edge replies to a binary encrypted order with op order.encrypted.
+            // id is the decimal header correlation when data omits it.
+            let wire_id = val.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let data_obj = data.and_then(|v| v.as_object());
+            let mut correlation = data_obj
+                .and_then(|obj| obj.get("correlation_id"))
+                .cloned();
+            if correlation.is_none()
+                && op == "order.encrypted"
+                && !wire_id.is_empty()
+                && wire_id.bytes().all(|b| b.is_ascii_digit())
+            {
+                correlation = Some(Value::String(wire_id.to_string()));
+            }
+            let error_code = data_obj
+                .and_then(|obj| obj.get("error_code"))
+                .cloned()
+                .or_else(|| val.get("error_code").cloned());
             if code != 0 {
-                serde_json::json!({
+                let mut err = serde_json::json!({
                     "type": "error",
                     "message": resolved_err("order error"),
-                    "error_code": admit_code
-                })
-            } else if let Some(d) = data.and_then(|v| v.as_object()) {
+                });
+                if let Some(correlation) = correlation {
+                    err["correlation_id"] = correlation;
+                }
+                if let Some(error_code) = error_code {
+                    err["error_code"] = error_code;
+                } else if let Some(admit_code) = admit_code {
+                    err["error_code"] = Value::from(admit_code);
+                }
+                err
+            } else if let Some(d) = data_obj {
                 if d.get("message_type").is_some()
                     && (d.contains_key("ciphertext") || d.contains_key("encrypted_body"))
                 {
@@ -144,14 +177,20 @@ fn normalize_inbound_value(val: &Value) -> Value {
                         "conn_id": d.get("conn_id").cloned().unwrap_or(Value::Null),
                     })
                 } else {
-                    serde_json::json!({
-                        "type": "ack",
-                        "success": d.get("success").cloned().unwrap_or(Value::Bool(true)),
-                        "order_id": d.get("order_id"),
-                        "sequence": d.get("sequence"),
-                        "error": d.get("error"),
-                        "error_code": d.get("error_code")
-                    })
+                    {
+                        let mut ack = serde_json::json!({
+                            "type": "ack",
+                            "success": d.get("success").cloned().unwrap_or(Value::Bool(true)),
+                            "order_id": d.get("order_id"),
+                            "sequence": d.get("sequence"),
+                            "error": d.get("error"),
+                            "error_code": d.get("error_code")
+                        });
+                        if let Some(correlation) = correlation.clone() {
+                            ack["correlation_id"] = correlation;
+                        }
+                        ack
+                    }
                 }
             } else {
                 serde_json::json!({ "type": "error", "message": "invalid order response" })
@@ -191,6 +230,24 @@ fn normalize_inbound_value(val: &Value) -> Value {
 
 /// Reply to an edge `{"op":"ping","id":..}` with `{"op":"pong","id":<same id>}`.
 /// The reply goes through the write loop like every other frame.
+/// Non-zero correlation on a normalized ack or error. Decimal or 32-char hex.
+fn reply_correlation(val: &Value) -> Option<u128> {
+    let raw = val.get("correlation_id")?;
+    let parsed = if let Some(n) = raw.as_u64() {
+        u128::from(n)
+    } else if let Some(text) = raw.as_str() {
+        let text = text.trim();
+        if text.len() == 32 && text.chars().all(|c| c.is_ascii_hexdigit()) {
+            u128::from_str_radix(text, 16).ok()?
+        } else {
+            text.parse().ok()?
+        }
+    } else {
+        return None;
+    };
+    (parsed != 0).then_some(parsed)
+}
+
 fn edge_ping_reply(val: &Value) -> Option<Message> {
     if val.get("op").and_then(|v| v.as_str()) != Some("ping") {
         return None;
@@ -217,6 +274,9 @@ pub enum TransportEvent {
     /// Cleartext `system_health` / `health_report`.
     SystemHealth(Value),
     EncryptedPush(Value),
+    /// JSON ack or error that carries a correlation id. The client completes
+    /// the matching encrypted-command waiter and leaves the single command slot.
+    CorrelatedReply(Value),
     PublicMessage(Value),
     HpkeSetupReply {
         conn_id: u64,
@@ -742,7 +802,11 @@ impl EdgeTransport {
                     .await;
             }
             "ack" => {
-                if let Some(cmd) = pending_cmd.take() {
+                if reply_correlation(val).is_some() {
+                    let _ = event_tx
+                        .send(TransportEvent::CorrelatedReply(val.clone()))
+                        .await;
+                } else if let Some(cmd) = pending_cmd.take() {
                     let _ = cmd.tx.send(val.clone());
                 }
             }
@@ -750,6 +814,11 @@ impl EdgeTransport {
             // subscribe waiter is armed. Resolving only `pending_cmd` left
             // `subscribe()` hanging until the command timeout.
             "error" => {
+                if reply_correlation(val).is_some() {
+                    let _ = event_tx
+                        .send(TransportEvent::CorrelatedReply(val.clone()))
+                        .await;
+                } else {
                 let sub_armed = pending_sub
                     .lock()
                     .map(|slot| slot.is_some())
@@ -766,6 +835,7 @@ impl EdgeTransport {
                     }
                 } else if let Some(cmd) = pending_cmd.take() {
                     let _ = cmd.tx.send(val.clone());
+                }
                 }
             }
             _ => {}

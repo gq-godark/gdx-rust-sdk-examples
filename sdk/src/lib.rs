@@ -3,6 +3,7 @@
 //! Protocol source of truth: **gdx-edge** + **gdx-sequencer** (HPKE Base,
 //! `TradingWsBinaryFrame`, REST one-shot HPKE).
 
+mod backoff;
 mod client;
 mod config;
 mod decimals;

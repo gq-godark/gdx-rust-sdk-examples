@@ -168,9 +168,12 @@ sealed inside `PlaceOrderInput`.
 - A present id is trimmed and must be 1–64 characters of `[A-Za-z0-9_-]`. A
   blank or invalid id is `GodarkError::InvalidInput` before anything is sent.
   Omit the field for no client id.
-- While the order is live, and for 24 h after it fills or is cancelled, the id
-  is locked. A second place with the same id returns the original order and
-  places nothing. Use a new id per order.
+- A finished order's client id stays reserved for the venue retention
+  (`client_id_retention_ms`, default 10 minutes). Inside it, a second place of
+  that id returns the original order and places nothing. Do not retry an id
+  after the retention: `ORDER_NOT_FOUND` then does not prove that the order
+  never existed. Order history is the record for an old order.
+  `CLIENT_ID_LIMIT_EXCEEDED` is final.
 - After an admission reject the id is free again. Until it is reused, Get
   Order by that id returns a row with order id `0`, status `REJECTED`, and
   `reject_reason_code`. Order id `0` on any other status is a malformed reply.
@@ -188,15 +191,21 @@ sealed inside `PlaceOrderInput`.
   orders owned by another account are not distinguished.
 
 Place recovery. These place failures are an unknown outcome: HTTP 408, 500,
-502, 503, and 504, transport errors, WebSocket disconnects, and timeouts. HTTP
-400, 401, 403, and 404 and sequencer rejects are definitive and returned as is.
-On an unknown outcome the SDK does not place again:
+502, 503, and 504, transport errors, WebSocket disconnects, timeouts, and a
+place reply whose code is `SYSTEM_UNAVAILABLE`. HTTP 400, 401, 403, 404, 429,
+501, and 505 are final. A sequencer reject is final. That includes
+`CLIENT_ID_LIMIT_EXCEEDED` and a business code this SDK does not know.
+The SDK does not place again. It sends exactly one Get Order. A recovered row
+under `Confirmation::Book` returns without the book wait. A failure
+after that Get was sent is `GodarkError::UnknownOutcome`. A rate-limited Get
+is unknown. It is not `GodarkError::PlaceAbsent`.
 
 | Place had a client id? | Get Order by client id | Result |
 |---|---|---|
 | yes | row found (any live or terminal status, incl. `Triggered`) | `Ok(OrderAck)` for that order |
 | yes | `REJECTED` row (order id `0`) | `GodarkError::Order` with the catalog name, for example `PRICE_DEVIATION_TOO_LARGE` |
 | yes | `ORDER_NOT_FOUND` | `GodarkError::PlaceAbsent` — safe to place again with the same id |
+| yes | `SYSTEM_UNAVAILABLE` on the place reply | one Get Order, then the row or `GodarkError::PlaceAbsent` |
 | yes | query fails | `GodarkError::UnknownOutcome` — do not place again |
 | no | — | `GodarkError::UnknownOutcome` — do not place again |
 
@@ -212,6 +221,18 @@ WebSocket details:
   through the same write queue as every other frame.
 - A dropped or timed-out call removes its waiter.
 - Disconnect does not cancel orders. There is no cancel-on-disconnect.
+
+## Disconnect
+
+There is no cancel-on-disconnect. Resting orders stay live after the socket drops. Use GTD for a bot order. On reconnect, reconcile with Get Open Orders, then cancel all if those orders should not remain. An operator freezes the account with `SetAccountControls` (`trading_frozen`).
+
+## Reconnect
+
+Reconnect and login use full jitter. The delay is in
+`[0, min(15s, 1s * 2^attempt)]`. A login `retry_after_ms`, or a REST 429
+`Retry-After` delta-seconds value, is the minimum delay for the next
+reconnect or login. The SDK never retries a place. HTTP 429 on a place is
+final. The error carries `retry_after_ms`.
 
 ## Testing
 

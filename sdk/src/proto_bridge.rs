@@ -681,8 +681,9 @@ fn decode_node_response_variant(
         }
         "mass_quote_ack" => {
             let a = sequencer::MassQuoteAck::decode(payload)?;
-            reject_whole_batch(a.error_code, a.reject_text.as_deref())?;
+            // Correlation is read by `peek_body_correlation` before this reject.
             let correlation_id = a.correlation_id.clone();
+            reject_whole_batch(a.error_code, a.reject_text.as_deref())?;
             Ok(NodeResponseKind::MassQuoteAck {
                 correlation_id,
                 ack: mass_quote_ack_from_proto(a),
@@ -870,6 +871,47 @@ impl NodeResponseKind {
             | Self::GetOrder { correlation_id, .. } => Some(correlation_id),
             _ => None,
         }
+    }
+}
+
+/// Body correlation from a raw protobuf decode. This does not call
+/// `reject_whole_batch`, so a whole-request reject still names its waiter.
+pub(crate) fn peek_body_correlation(data: &[u8], expected: Option<&str>) -> Option<Vec<u8>> {
+    let expected = expected.map(|raw| {
+        let normalized = raw.trim().replace('-', "_").to_ascii_lowercase();
+        if normalized == "account_margin" || normalized == "account_update" {
+            "account_margin_update".to_string()
+        } else {
+            normalized
+        }
+    });
+    let (variant, payload) = resolve_rest_payload(data, expected.as_deref());
+    decode_body_correlation(&variant, &payload).or_else(|| {
+        expected
+            .as_deref()
+            .filter(|name| *name != variant)
+            .and_then(|name| decode_body_correlation(name, data))
+    })
+}
+
+fn decode_body_correlation(variant: &str, payload: &[u8]) -> Option<Vec<u8>> {
+    match variant {
+        "mass_quote_ack" => sequencer::MassQuoteAck::decode(payload)
+            .ok()
+            .map(|ack| ack.correlation_id),
+        "batch_cancel_ack" => sequencer::BatchCancelAck::decode(payload)
+            .ok()
+            .map(|ack| ack.correlation_id),
+        "batch_modify_ack" => sequencer::BatchModifyAck::decode(payload)
+            .ok()
+            .map(|ack| ack.correlation_id),
+        "ack" => sequencer::AckMessage::decode(payload)
+            .ok()
+            .map(|ack| ack.correlation_id),
+        "get_order" => sequencer::GetOrderReply::decode(payload)
+            .ok()
+            .map(|reply| reply.correlation_id),
+        _ => None,
     }
 }
 

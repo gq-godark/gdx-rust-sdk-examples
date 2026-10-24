@@ -321,6 +321,12 @@ impl RestTransport {
     }
 }
 
+/// `Retry-After` delta-seconds, as milliseconds. An HTTP-date is ignored.
+pub(crate) fn parse_retry_after_value(raw: &str) -> Option<u64> {
+    let secs: u64 = raw.trim().parse().ok()?;
+    Some(secs.saturating_mul(1_000))
+}
+
 fn data_clone_from_env(v: &Value) -> Result<Value> {
     let data = unwrap_envelope(v).map_err(|e| {
         GodarkError::Authentication(format!(
@@ -334,6 +340,11 @@ fn data_clone_from_env(v: &Value) -> Result<Value> {
 
 async fn parse_ok_json(r: reqwest::Response) -> Result<Value> {
     let status = r.status();
+    let retry_after = r
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
     let txt = r
         .text()
         .await
@@ -343,6 +354,13 @@ async fn parse_ok_json(r: reqwest::Response) -> Result<Value> {
         return Err(GodarkError::Http {
             status: status.as_u16(),
             body: body.to_string(),
+            retry_after_ms: if status.as_u16() == 429 {
+                retry_after
+                    .as_deref()
+                    .and_then(parse_retry_after_value)
+            } else {
+                None
+            },
         });
     }
     if txt.trim().is_empty() {

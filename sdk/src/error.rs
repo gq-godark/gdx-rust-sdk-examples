@@ -21,8 +21,13 @@ pub enum GodarkError {
     Connection(String),
 
     /// HTTP status from the edge. 408 and 5xx on place are an unknown outcome.
+    /// `retry_after_ms` is set on HTTP 429 when the reply has `Retry-After`.
     #[error("http {status}: {body}")]
-    Http { status: u16, body: String },
+    Http {
+        status: u16,
+        body: String,
+        retry_after_ms: Option<u64>,
+    },
 
     #[error("encryption error: {0}")]
     Encryption(String),

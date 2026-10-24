@@ -1,0 +1,11 @@
+# Unit tests and the rustfmt lint.
+test:
+  image: rust:1.83
+  script:
+    - cargo test
+
+lint:
+  image: rust:1.83
+  script:
+    - rustup component add rustfmt
+    - cargo fmt --all -- --check

@@ -565,10 +565,11 @@ impl GodarkRestClient {
             Ok(ack) => Ok(ack),
             Err(err) => {
                 let query_id = placed_client_order_id.clone().unwrap_or_default();
+                let place_symbol = symbol.to_string();
                 order_recovery::recover_unconfirmed_place(
                     placed_client_order_id.as_deref(),
                     err,
-                    || self.get_order_by_client_id(&query_id),
+                    || self.get_order_by_client_id_hint(&query_id, Some(place_symbol.as_str())),
                 )
                 .await
             }
@@ -581,6 +582,19 @@ impl GodarkRestClient {
         symbol: &str,
     ) -> Result<OrderAck, GodarkError> {
         let symbol_id = self.resolve_symbol(symbol)?;
+        self.cancel_order_for_symbol_id(order_id, symbol_id).await
+    }
+
+    async fn cancel_order_for_symbol_id(
+        &mut self,
+        order_id: &str,
+        symbol_id: u64,
+    ) -> Result<OrderAck, GodarkError> {
+        if symbol_id == 0 {
+            return Err(GodarkError::InvalidInput(
+                "cannot cancel an order with symbol_id 0".into(),
+            ));
+        }
         let uuid = self.current_account()?;
         let corr_id = Uuid::new_v4().into_bytes().to_vec();
         let oid: u64 = order_id
@@ -610,13 +624,14 @@ impl GodarkRestClient {
                 "cannot cancel a terminal order".into(),
             ));
         }
-        let symbol = self
-            .symbol_map
-            .iter()
-            .find(|(_, id)| **id == row.symbol_id)
-            .map(|(name, _)| name.clone())
-            .unwrap_or_else(|| symbol.to_string());
-        self.cancel_order(&row.order_id, &symbol).await
+        if row.symbol_id == 0 {
+            return Err(GodarkError::InvalidInput(
+                "cannot cancel an order with symbol_id 0".into(),
+            ));
+        }
+        let _ = symbol;
+        self.cancel_order_for_symbol_id(&row.order_id, row.symbol_id)
+            .await
     }
 
     pub async fn modify_order(
@@ -660,20 +675,29 @@ impl GodarkRestClient {
                 "get order requires a non-zero order_id".into(),
             ));
         }
-        self.query_order(oid, None).await
+        self.query_order(oid, None, None).await
     }
 
     /// Private Get Order by bot client id (`order_id` unset).
     pub async fn get_order_by_client_id(&mut self, coid: &str) -> Result<OrderRow, GodarkError> {
+        self.get_order_by_client_id_hint(coid, None).await
+    }
+
+    async fn get_order_by_client_id_hint(
+        &mut self,
+        coid: &str,
+        symbol_hint: Option<&str>,
+    ) -> Result<OrderRow, GodarkError> {
         let id = proto_bridge::normalize_client_order_id(Some(coid))?
             .ok_or_else(|| GodarkError::InvalidInput("client_order_id is empty".into()))?;
-        self.query_order(0, Some(&id)).await
+        self.query_order(0, Some(&id), symbol_hint).await
     }
 
     async fn query_order(
         &mut self,
         order_id: u64,
         client_order_id: Option<&str>,
+        symbol_hint: Option<&str>,
     ) -> Result<OrderRow, GodarkError> {
         let uuid = self.current_account()?;
         let corr_id = Uuid::new_v4().into_bytes().to_vec();
@@ -686,7 +710,7 @@ impl GodarkRestClient {
         let (sealed, raw) = self
             .send_encrypted(EncryptedCall::new(
                 "get_order",
-                self.admission_symbol_id(),
+                order_recovery::query_symbol_id(&self.symbol_map, Some("BTC-USDC-PERP"), symbol_hint),
                 &plaintext,
                 &corr_id,
             ))
@@ -695,11 +719,7 @@ impl GodarkRestClient {
     }
 
     fn admission_symbol_id(&self) -> u64 {
-        self.symbol_map
-            .get("BTC-USDC-PERP")
-            .copied()
-            .or_else(|| self.symbol_map.values().copied().next())
-            .unwrap_or(1)
+        order_recovery::query_symbol_id(&self.symbol_map, Some("BTC-USDC-PERP"), None)
     }
 
     /// Fetch cached per-symbol leverage settings via `GET /api/v1/leverage`.
@@ -1176,7 +1196,11 @@ fn snapshot_rpc_error(kind: proto_bridge::NodeResponseKind, expected: &str) -> G
     }
 }
 
-fn parse_order_ack(v: &Value) -> Result<OrderAck, GodarkError> {
+pub(crate) fn parse_order_ack(v: &Value) -> Result<OrderAck, GodarkError> {
+    if let Some(code) = crate::order_error_code::rejecting_json_error_code(v.get("error_code")) {
+        let reason = v.get("error").and_then(|x| x.as_str()).map(String::from);
+        return Err(make_order_error_from_json(reason, Some(code)));
+    }
     let success = v.get("success").and_then(|x| x.as_bool()).unwrap_or(false);
     if !success {
         let reason = v.get("error").and_then(|x| x.as_str()).map(String::from);

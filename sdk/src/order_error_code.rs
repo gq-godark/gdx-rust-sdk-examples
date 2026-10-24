@@ -3,6 +3,8 @@
 //! Identity (code + symbolic name) comes from proto `OrderErrorCode`; reason
 //! strings are hand-authored in `order_error_reasons.rs`.
 
+use serde_json::Value;
+
 use crate::error::GodarkError;
 use crate::generated::common::v1::OrderErrorCode;
 pub use crate::order_error_catalog::{OrderErrorEntry, ORDER_ERROR_CODES};
@@ -84,6 +86,27 @@ pub(crate) fn make_order_error_from_code(
 /// carry a reason string and either a symbolic or numeric `error_code`; we
 /// keep the caller-supplied reason but upgrade it (and the code) to the
 /// canonical name when only a numeric code is present.
+/// String form of a JSON `error_code`. Empty is absent.
+pub(crate) fn json_error_code_text(value: Option<&Value>) -> Option<String> {
+    let raw = value?;
+    let text = raw
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| raw.as_u64().map(|n| n.to_string()))
+        .or_else(|| raw.as_i64().map(|n| n.to_string()))?;
+    let text = text.trim();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text.to_string())
+    }
+}
+
+/// A non-empty code other than `"0"` rejects the command, even when `success` is true.
+pub(crate) fn rejecting_json_error_code(value: Option<&Value>) -> Option<String> {
+    json_error_code_text(value).filter(|code| code != "0")
+}
+
 pub(crate) fn make_order_error_from_json(
     reason: Option<String>,
     code: Option<String>,

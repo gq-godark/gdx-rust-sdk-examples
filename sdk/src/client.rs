@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{
-    atomic::{AtomicBool, AtomicU32, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     Arc, Mutex,
 };
 use std::time::Duration;
@@ -30,7 +30,9 @@ use crate::types::{
 use crate::wire;
 
 const HPKE_SETUP_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_BACKOFF: Duration = Duration::from_secs(15);
+fn reconnect_backoff_delay(attempt: u32, retry_after: Duration) -> Duration {
+    crate::backoff::reconnect_delay(attempt, retry_after, crate::backoff::random_u64())
+}
 struct PlaceOutcomeWaiter {
     token: u64,
     order_id: Option<String>,
@@ -99,6 +101,9 @@ pub struct GodarkClient {
     error_rx: Option<mpsc::Receiver<GodarkError>>,
     event_handle: Option<JoinHandle<()>>,
     reconnect_attempts: Arc<AtomicU32>,
+    /// Floor for the next reconnect or login delay, in milliseconds. A place
+    /// does not read this. Login stores `retry_after_ms` from a failed login.
+    login_retry_after_ms: Arc<AtomicU64>,
     intentional_close: Arc<AtomicBool>,
     reconnect_tx: mpsc::Sender<ReconnectEvent>,
     reconnect_rx: Option<mpsc::Receiver<ReconnectEvent>>,
@@ -158,6 +163,7 @@ impl GodarkClient {
             error_rx: Some(error_rx),
             event_handle: None,
             reconnect_attempts: Arc::new(AtomicU32::new(0)),
+            login_retry_after_ms: Arc::new(AtomicU64::new(0)),
             intentional_close: Arc::new(AtomicBool::new(false)),
             reconnect_tx,
             reconnect_rx: Some(reconnect_rx),
@@ -271,6 +277,7 @@ impl GodarkClient {
             &self.session,
             &self.account,
             &self.access_token,
+            &self.login_retry_after_ms,
         )
         .await?;
         self.connected.store(true, Ordering::SeqCst);
@@ -498,12 +505,15 @@ impl GodarkClient {
                     self.cancel_place_outcome_waiter(token);
                 }
                 let query_id = client_order_id.clone().unwrap_or_default();
+                let place_symbol = symbol.to_string();
                 return order_recovery::recover_unconfirmed_place(
                     client_order_id.as_deref(),
                     err,
                     || async {
                         self.wait_for_reconnect().await;
-                        self.get_order_by_client_id(&query_id).await
+                        self.wait_for_session().await;
+                        self.get_order_by_client_id_hint(&query_id, Some(place_symbol.as_str()))
+                            .await
                     },
                 )
                 .await;
@@ -535,8 +545,21 @@ impl GodarkClient {
         order_id: &str,
         symbol: &str,
     ) -> Result<OrderAck, GodarkError> {
-        self.ensure_ready()?;
         let symbol_id = self.resolve_symbol(symbol)?;
+        self.cancel_order_for_symbol_id(order_id, symbol_id).await
+    }
+
+    async fn cancel_order_for_symbol_id(
+        &self,
+        order_id: &str,
+        symbol_id: u64,
+    ) -> Result<OrderAck, GodarkError> {
+        if symbol_id == 0 {
+            return Err(GodarkError::InvalidInput(
+                "cannot cancel an order with symbol_id 0".into(),
+            ));
+        }
+        self.ensure_ready()?;
         let corr_id = Uuid::new_v4().into_bytes().to_vec();
         let uuid = self.current_account()?;
 
@@ -561,7 +584,7 @@ impl GodarkClient {
                 "get order requires a non-zero order_id".into(),
             ));
         }
-        self.query_order(oid, None).await
+        self.query_order(oid, None, None).await
     }
 
     /// Private Get Order by bot client id (`order_id` unset).
@@ -569,9 +592,18 @@ impl GodarkClient {
         &self,
         client_order_id: &str,
     ) -> Result<OrderRow, GodarkError> {
+        self.get_order_by_client_id_hint(client_order_id, None)
+            .await
+    }
+
+    async fn get_order_by_client_id_hint(
+        &self,
+        client_order_id: &str,
+        symbol_hint: Option<&str>,
+    ) -> Result<OrderRow, GodarkError> {
         let id = proto_bridge::normalize_client_order_id(Some(client_order_id))?
             .ok_or_else(|| GodarkError::InvalidInput("client_order_id is empty".into()))?;
-        self.query_order(0, Some(&id)).await
+        self.query_order(0, Some(&id), symbol_hint).await
     }
 
     /// Get Order by client id, then cancel that venue order on the row's symbol.
@@ -593,20 +625,21 @@ impl GodarkClient {
                 "cannot cancel a terminal order".into(),
             ));
         }
-        let symbol = self
-            .config
-            .symbol_map
-            .iter()
-            .find(|(_, id)| **id == row.symbol_id)
-            .map(|(name, _)| name.as_str())
-            .unwrap_or(symbol);
-        self.cancel_order(&row.order_id, symbol).await
+        if row.symbol_id == 0 {
+            return Err(GodarkError::InvalidInput(
+                "cannot cancel an order with symbol_id 0".into(),
+            ));
+        }
+        let _ = symbol;
+        self.cancel_order_for_symbol_id(&row.order_id, row.symbol_id)
+            .await
     }
 
     async fn query_order(
         &self,
         order_id: u64,
         client_order_id: Option<&str>,
+        symbol_hint: Option<&str>,
     ) -> Result<OrderRow, GodarkError> {
         self.ensure_ready()?;
         let corr_id = Uuid::new_v4().into_bytes().to_vec();
@@ -620,7 +653,11 @@ impl GodarkClient {
         let response = self
             .send_encrypted_command(
                 "get_order",
-                self.admission_symbol_id(),
+                order_recovery::query_symbol_id(
+                    &self.config.symbol_map,
+                    Some("BTC-USDC-PERP"),
+                    symbol_hint,
+                ),
                 &plaintext,
                 &corr_id,
             )
@@ -631,15 +668,6 @@ impl GodarkClient {
             .unwrap_or("get_order");
         let body = self.decrypt_command_plaintext(&response, "get_order")?;
         proto_bridge::parse_get_order_reply(&body, message_type)
-    }
-
-    fn admission_symbol_id(&self) -> u64 {
-        self.config
-            .symbol_map
-            .get("BTC-USDC-PERP")
-            .copied()
-            .or_else(|| self.config.symbol_map.values().copied().next())
-            .unwrap_or(1)
     }
 
     pub async fn modify_order(
@@ -1092,7 +1120,20 @@ impl GodarkClient {
 
         let cmd_to = self.config.transport.command_timeout;
         match tokio::time::timeout(cmd_to, rx).await {
-            Ok(Ok(response)) => Ok(response),
+            Ok(Ok(response)) => {
+                if response
+                    .get("_unconfirmed")
+                    .and_then(|v| v.as_bool())
+                    == Some(true)
+                {
+                    let message = response
+                        .get("message")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("in-flight command invalidated");
+                    return Err(GodarkError::Connection(message.to_string()));
+                }
+                Ok(response)
+            }
             Ok(Err(_)) => Err(GodarkError::Connection(
                 "encrypted command ack cancelled".into(),
             )),
@@ -1111,13 +1152,21 @@ impl GodarkClient {
                     .get("message")
                     .and_then(|v| v.as_str())
                     .unwrap_or("unknown error");
-                Err(GodarkError::Order {
-                    message: message.to_string(),
-                    error_code: None,
-                    user_message: None,
-                })
+                Err(crate::order_error_code::make_order_error_from_json(
+                    Some(message.to_string()),
+                    crate::order_error_code::json_error_code_text(msg.get("error_code")),
+                ))
             }
             "ack" => {
+                if let Some(code) =
+                    crate::order_error_code::rejecting_json_error_code(msg.get("error_code"))
+                {
+                    let reason = msg.get("error").and_then(|v| v.as_str()).map(String::from);
+                    return Err(crate::order_error_code::make_order_error_from_json(
+                        reason,
+                        Some(code),
+                    ));
+                }
                 if msg.get("success").and_then(|v| v.as_bool()) != Some(true) {
                     let reason = msg.get("error").and_then(|v| v.as_str()).map(String::from);
                     let code = msg
@@ -1472,6 +1521,7 @@ impl GodarkClient {
         let connected = Arc::clone(&self.connected);
         let desired_channels = Arc::clone(&self.desired_channels);
         let reconnect_attempts = Arc::clone(&self.reconnect_attempts);
+        let login_retry_after_ms = Arc::clone(&self.login_retry_after_ms);
         let intentional_close = Arc::clone(&self.intentional_close);
         let reconnect_tx = self.reconnect_tx.clone();
         let place_outcomes = Arc::clone(&self.place_outcomes);
@@ -1537,7 +1587,15 @@ impl GodarkClient {
                                     }
                                     let wire_corr =
                                         json_u128(&val, "correlation_id").filter(|c| *c != 0);
-                                    let plaintext_corr =
+                                    // Raw body correlation before reject_whole_batch.
+                                    let plaintext_corr = proto_bridge::peek_body_correlation(
+                                        &plaintext,
+                                        Some(&normalized_message_type),
+                                    )
+                                    .as_deref()
+                                    .and_then(corr_bytes_to_u128)
+                                    .filter(|c| *c != 0)
+                                    .or_else(|| {
                                         proto_bridge::parse_node_response_with_expected(
                                             &plaintext,
                                             Some(&normalized_message_type),
@@ -1547,7 +1605,8 @@ impl GodarkClient {
                                             kind.body_correlation_id().map(corr_bytes_to_u128)
                                         })
                                         .flatten()
-                                        .filter(|c| *c != 0);
+                                        .filter(|c| *c != 0)
+                                    });
                                     if let Ok(mut waiters) = encrypted_ack_waiters.lock() {
                                         if let Some(tx) = take_encrypted_ack_waiter(
                                             &mut waiters,
@@ -1628,12 +1687,23 @@ impl GodarkClient {
                             }
                         }
                     }
+                    TransportEvent::CorrelatedReply(val) => {
+                        let wire_corr = json_u128(&val, "correlation_id").filter(|c| *c != 0);
+                        if let Ok(mut waiters) = encrypted_ack_waiters.lock() {
+                            if let Some(tx) =
+                                take_encrypted_ack_waiter(&mut waiters, [wire_corr, None])
+                            {
+                                let _ = tx.send(val);
+                            }
+                        }
+                    }
                     TransportEvent::RekeyRequired(payload) => {
                         tracing::debug!(?payload, "rekey required");
-                        // Inflight encrypted commands cannot complete across rekey.
+                        // A rekey frame invalidates in-flight commands. Place recovery
+                        // then sends one Get. There is no separate wire op for this.
                         fail_encrypted_ack_waiters(
                             &encrypted_ack_waiters,
-                            "session rekey in progress",
+                            "in-flight command invalidated",
                         );
                         let current_uuid = account.lock().ok().and_then(|guard| *guard);
                         if let Some(uid) = current_uuid {
@@ -1682,6 +1752,7 @@ impl GodarkClient {
                             &desired_channels,
                             &connected,
                             &reconnect_attempts,
+                            &login_retry_after_ms,
                             &intentional_close,
                             &reconnect_tx,
                         )
@@ -1715,6 +1786,7 @@ impl GodarkClient {
                             &desired_channels,
                             &connected,
                             &reconnect_attempts,
+                            &login_retry_after_ms,
                             &intentional_close,
                             &reconnect_tx,
                         )
@@ -1755,6 +1827,17 @@ impl GodarkClient {
         let deadline = tokio::time::Instant::now() + self.config.transport.command_timeout;
         while !self.connected.load(Ordering::SeqCst) && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// One Get waits until HPKE is up again (rekey or reconnect). It does not send.
+    async fn wait_for_session(&self) {
+        let deadline = tokio::time::Instant::now() + self.config.transport.command_timeout;
+        while tokio::time::Instant::now() < deadline {
+            if self.ensure_ready().is_ok() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
 
@@ -1864,6 +1947,7 @@ async fn establish_transport_connection(
     session: &Arc<Mutex<CryptoSession>>,
     account_slot: &Arc<Mutex<Option<AccountId>>>,
     access_token: &Arc<Mutex<Option<String>>>,
+    login_retry_after_ms: &AtomicU64,
 ) -> Result<mpsc::Receiver<TransportEvent>, GodarkError> {
     let signed = match config.api_key_id.as_ref().zip(config.private_key.as_ref()) {
         Some((id, pem)) => {
@@ -1918,6 +2002,9 @@ async fn establish_transport_connection(
         }
     };
     if auth_result.get("success").and_then(|v| v.as_bool()) != Some(true) {
+        if let Some(ms) = auth_result.get("retry_after_ms").and_then(|v| v.as_u64()) {
+            login_retry_after_ms.store(ms, Ordering::SeqCst);
+        }
         transport.disconnect().await;
         clear_token();
         let err = auth_result
@@ -2071,11 +2158,6 @@ async fn resubscribe_desired_channels(
         .await
 }
 
-fn reconnect_backoff_delay(attempt: u32) -> Duration {
-    let secs = (1u64 << attempt.min(4)).min(MAX_BACKOFF.as_secs());
-    Duration::from_secs(secs.max(1))
-}
-
 #[allow(clippy::too_many_arguments)]
 async fn reconnect_transport(
     config: &GodarkConfig,
@@ -2086,6 +2168,7 @@ async fn reconnect_transport(
     desired_channels: &Arc<Mutex<HashSet<String>>>,
     connected: &Arc<AtomicBool>,
     reconnect_attempts: &Arc<AtomicU32>,
+    login_retry_after_ms: &Arc<AtomicU64>,
     intentional_close: &Arc<AtomicBool>,
     reconnect_tx: &mpsc::Sender<ReconnectEvent>,
 ) -> Option<mpsc::Receiver<TransportEvent>> {
@@ -2099,7 +2182,9 @@ async fn reconnect_transport(
         }
 
         let prev = reconnect_attempts.fetch_add(1, Ordering::SeqCst);
-        let delay = reconnect_backoff_delay(prev);
+        let retry_after =
+            Duration::from_millis(login_retry_after_ms.swap(0, Ordering::SeqCst));
+        let delay = reconnect_backoff_delay(prev, retry_after);
         let _ = reconnect_tx
             .send(ReconnectEvent::Attempting {
                 attempt: prev.saturating_add(1),
@@ -2119,8 +2204,15 @@ async fn reconnect_transport(
                 EdgeTransport::new(&config::ws_url(&config.base_url), config.transport.clone());
         }
 
-        match establish_transport_connection(config, transport, session, account_slot, access_token)
-            .await
+        match establish_transport_connection(
+            config,
+            transport,
+            session,
+            account_slot,
+            access_token,
+            login_retry_after_ms,
+        )
+        .await
         {
             Ok(rx) => {
                 if let Err(err) = resubscribe_desired_channels(transport, desired_channels).await {
@@ -2377,12 +2469,18 @@ fn fail_place_outcome_waiters(state: &Arc<Mutex<PlaceOutcomeState>>, message: &s
 /// maps to a connection error — fail-fast instead of waiting out the timeout.
 fn fail_encrypted_ack_waiters(
     waiters: &Arc<Mutex<HashMap<u128, oneshot::Sender<Value>>>>,
-    _message: &str,
+    message: &str,
 ) {
     let Ok(mut waiters) = waiters.lock() else {
         return;
     };
-    waiters.clear();
+    for (_, tx) in waiters.drain() {
+        let _ = tx.send(serde_json::json!({
+            "type": "error",
+            "message": message,
+            "_unconfirmed": true
+        }));
+    }
 }
 
 fn observe_place_order_update(state: &Arc<Mutex<PlaceOutcomeState>>, update: &OrderUpdate) {
@@ -2864,7 +2962,12 @@ mod tests {
             client.encrypted_ack_waiters.lock().unwrap().is_empty(),
             "map must be cleared"
         );
-        assert!(rx.await.is_err(), "oneshot must be cancelled by clear");
+        let value = rx.await.expect("waiter receives the invalidation");
+        assert_eq!(value["_unconfirmed"], true);
+        assert_eq!(
+            value["message"],
+            "disconnected while waiting for encrypted command ack"
+        );
     }
 
     #[test]
@@ -3548,7 +3651,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn late_place_ack_does_not_complete_get_order_waiter() {
+    async fn late_ack_with_different_correlation_does_not_complete_the_waiter() {
         let seq = crate::hpke::StaticKeyPair::generate().unwrap();
         let account = AccountId::from_bytes([7; AccountId::LEN]);
         let conn_id = 11;
@@ -3624,6 +3727,91 @@ mod tests {
     }
 
     #[test]
+    fn json_ack_with_error_code_is_not_applied() {
+        let body = json!({"success": true, "error_code": "2007"});
+        let err = crate::rest_client::parse_order_ack(&body).unwrap_err();
+        assert!(matches!(err, GodarkError::Order { .. }), "{err:?}");
+
+        let client = GodarkClient::new(test_config());
+        let msg = json!({"type": "ack", "success": true, "error_code": "2007"});
+        let err = client.parse_order_response(&msg).unwrap_err();
+        assert!(matches!(err, GodarkError::Order { .. }), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn mass_quote_reject_routes_by_body_correlation() {
+        use crate::generated::sequencer::v1 as sequencer;
+        use prost::Message;
+
+        let seq = crate::hpke::StaticKeyPair::generate().unwrap();
+        let account = AccountId::from_bytes([7; AccountId::LEN]);
+        let conn_id = 11u64;
+        let mut client = GodarkClient::new(test_config());
+        *client.account.lock().unwrap() = Some(account);
+        let encapped = {
+            let mut session = client.session.lock().unwrap();
+            let enc = session.setup(seq.public_key(), account, conn_id).unwrap();
+            session.establish().unwrap();
+            enc
+        };
+        let server = crate::hpke::open_session(
+            &seq,
+            &encapped,
+            &crate::hpke::info_for_conn(account, conn_id),
+        )
+        .unwrap();
+
+        let waiter_key: u128 = 0x1111_0000_0000_0000_0000_0000_0000_0042;
+        let (tx, rx) = oneshot::channel();
+        client
+            .encrypted_ack_waiters
+            .lock()
+            .unwrap()
+            .insert(waiter_key, tx);
+        let (event_tx, event_rx) = mpsc::channel(4);
+        client.start_event_loop(event_rx);
+
+        let plaintext = sequencer::MassQuoteAck {
+            correlation_id: waiter_key.to_le_bytes().to_vec(),
+            error_code: Some(2009),
+            reject_text: Some("batch rejected".into()),
+            ..Default::default()
+        }
+        .encode_to_vec();
+        let nonce = 1u64;
+        let aad = proto_bridge::build_response_header_aad(
+            account.as_bytes(),
+            "mass_quote_ack",
+            (plaintext.len() + crate::hpke::TAG_LEN) as u32,
+            nonce,
+            0,
+            &[],
+            0,
+            conn_id,
+        );
+        let ct = server
+            .seal_s2c(&crate::hpke::nonce_from_u64(nonce), &aad, &plaintext)
+            .unwrap();
+        event_tx
+            .send(TransportEvent::EncryptedPush(json!({
+                "type": "encrypted_push",
+                "message_type": "mass_quote_ack",
+                "nonce": nonce,
+                "conn_id": conn_id,
+                "correlation_id": 0,
+                "encrypted_body": BASE64.encode(ct),
+            })))
+            .await
+            .unwrap();
+        let delivered = tokio::time::timeout(Duration::from_secs(1), rx)
+            .await
+            .expect("body correlation completes the waiter")
+            .expect("sender kept");
+        let err = client.parse_mass_quote_response(&delivered).unwrap_err();
+        assert!(matches!(err, GodarkError::Order { .. }), "{err:?}");
+    }
+
+    #[test]
     fn ws_batch_ops_reject_a_non_applied_plain_ack() {
         use crate::generated::sequencer::v1 as sequencer;
         use prost::Message;
@@ -3669,8 +3857,9 @@ mod tests {
         assert!(matches!(place, Ok(Err(GodarkError::Connection(_)))));
         let command = tokio::time::timeout(Duration::from_secs(1), command_rx)
             .await
-            .expect("command waiter must not hang");
-        assert!(command.is_err(), "command sender must be dropped");
+            .expect("command waiter must not hang")
+            .expect("invalidation is delivered");
+        assert_eq!(command["_unconfirmed"], true);
     }
 
     #[test]
