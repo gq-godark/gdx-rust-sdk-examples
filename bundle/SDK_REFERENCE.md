@@ -3,8 +3,8 @@
 The bundled `godark` crate provides two client surfaces:
 
 - `GodarkClient`: persistent HPKE-encrypted WebSocket trading and push streams.
-- `GodarkRestClient`: bearer authentication, one-shot HPKE-encrypted REST
-  commands and snapshots, plaintext authenticated order lookup, and public
+- `GodarkRestClient`: Ed25519-signed REST, one-shot HPKE-encrypted REST
+  commands and snapshots, encrypted authenticated order lookup, and public
   market-data snapshots.
 
 The examples place post-only `LIMIT` orders priced from a live mark, and exit
@@ -18,12 +18,14 @@ The canonical trading identity is `AccountId`, a 32-byte value displayed and
 serialized as a Solana-style base58 string.
 
 - After either client connects, use `client.account()`.
-- Use builder `.account(...)` or `GODARK_ACCOUNT` only as a local/static-key
-  fallback when authentication does not supply the account.
+- REST does not receive the account from the edge. Set `.account(...)` or
+  `GODARK_ACCOUNT` before `connect`. Local stack:
+  `4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`. WebSocket login prefers the
+  account in the login reply, then this value.
 - `GodarkRestClient::get_account()` returns an encrypted account-margin
   snapshot; it is not the identity accessor.
-- `GodarkRestClient::get_me()` is a browser-session profile endpoint. API-key
-  access tokens are normally rejected there; use `account()` instead.
+- `GodarkRestClient::get_me()` is not available. `/api/v1/auth/me` requires a
+  browser session cookie, and this SDK does not send one. Use `account()`.
 
 The Rust API has no UUID-named identity alias. Protocol fields that retain
 settlement-specific legacy names are unchanged.
@@ -31,7 +33,7 @@ settlement-specific legacy names are unchanged.
 ## Configuration
 
 API key-pair authentication requires `GODARK_API_KEY_ID`,
-`GODARK_API_SECRET`, and `GODARK_PASSPHRASE`.
+`GODARK_PRIVATE_KEY`, and `GODARK_PRIVATE_KEY`.
 
 Optional overrides:
 
@@ -52,8 +54,7 @@ use godark::{Environment, GodarkClient};
 let config = GodarkClient::builder()
     .environment(Environment::Testnet)
     .api_key_id(std::env::var("GODARK_API_KEY_ID")?)
-    .api_secret(std::env::var("GODARK_API_SECRET")?)
-    .passphrase(std::env::var("GODARK_PASSPHRASE")?)
+    .private_key(std::env::var("GODARK_PRIVATE_KEY")?)
     .build()?;
 
 let mut client = GodarkClient::new(config);
@@ -61,9 +62,9 @@ client.connect().await?;
 println!("account={}", client.account().expect("account after connect"));
 ```
 
-`connect()` sends the REST `access_token` (`POST /api/v1/auth/token`,
-`client_credentials`) as the `/ws/v1` login. It does not send
-`key_id:secret:passphrase`.
+`connect()` signs `GET /ws/v1` with Ed25519 (empty body) and sends
+`api_key`, timestamp, and signature. It does not mint a REST
+access token. There is no secret or passphrase.
 
 Channels: `orders`, `positions`, `volume`, `open_interest`, `funding_rate`.
 No `trades` or L2 channel on `/ws/v1`. Take
@@ -89,9 +90,9 @@ Take each single-consumer receiver before `connect()`:
 - `take_error_receiver()`
 - `take_reconnect_receiver()`
 
-`BalanceUpdate` is the collateral-balance stream. `AccountMarginUpdate`
-contains the canonical `account` separately from its optional margin
-`summary`.
+`BalanceUpdate` is the collateral-balance stream. `AccountSummaryUpdate`
+(alias `AccountMarginUpdate`) contains the canonical `account` separately
+from its optional `AccountSummary`. A `null` summary means unknown, not zero.
 
 WebSocket commands:
 
@@ -112,13 +113,19 @@ integers. Invalid strings are rejected before sealing.
 `slippage_bps` applies only to `MARKET` and `STOP_MARKET` (`None` uses the
 venue limit). Peg (`peg_offset_bps`) is not post-only.
 
-A client order id is registered only after a successful WebSocket place, and
-cached only after `_register_coid` returns HTTP 200. REST place does not
-register it.
+A bot-generated client order id is sealed inside the encrypted place. The sequencer owns the live mapping. There is no `_register_coid`. Query by that id before retrying an unknown place, then cancel the venue order id. Disconnect does not cancel resting orders.
 
 `Confirmation::Book` waits beyond the fast acknowledgement for a matching
 order update. `Confirmation::Ack` returns at the sequencer acknowledgement
 boundary; callers must consume updates for later rejects and fills.
+
+On a live `OrderUpdate`, `price` is the submitted limit price. Execution VWAP
+is `avg_fill_price`: an exact decimal `Option<String>` that is `None` before
+any fill and is never the limit price. Do not substitute `price` when
+`avg_fill_price` is absent. `trading_fee` and `realized_pnl` are also
+`Option<String>` exact decimals and stay `None` when the venue omits them
+(`realized_pnl` is absent when the fill did not realize PnL). A negative
+`trading_fee` is a maker rebate; keep the signed decimal as received.
 
 ## `GodarkRestClient`
 
@@ -131,8 +138,8 @@ use godark::{Environment, GodarkRestClient};
 let mut client = GodarkRestClient::builder()
     .environment(Environment::Testnet)
     .api_key_id(std::env::var("GODARK_API_KEY_ID")?)
-    .api_secret(std::env::var("GODARK_API_SECRET")?)
-    .passphrase(std::env::var("GODARK_PASSPHRASE")?)
+    .private_key(std::env::var("GODARK_PRIVATE_KEY")?)
+    .account(std::env::var("GODARK_ACCOUNT")?)
     .build()?;
 
 client.connect().await?;
@@ -142,11 +149,11 @@ let account_margin = client.get_account().await?;
 
 Authentication and identity:
 
-- `connect()`, `disconnect()`
-- `account()` — canonical authenticated account
-- `token_scope()`
-- `get_me()` — browser-session profile endpoint, generally unavailable to
-  API-key tokens
+- `connect()`, `disconnect()` — `connect` loads instruments and requires an
+  explicit account. It does not call `/auth/token`. `disconnect` drops the
+  local session; there is no token to revoke.
+- `account()` — account supplied to the builder or `GODARK_ACCOUNT`
+- `get_me()` — returns an error. Browser session cookies are not implemented.
 
 Encrypted REST methods:
 
@@ -159,21 +166,22 @@ Encrypted REST methods:
 | `update_leverage(...)` | Update per-symbol leverage |
 | `get_open_orders()` | Typed `OpenOrdersSnapshot` |
 | `get_positions()` | Typed `PositionsSnapshot` |
-| `get_account()` | Typed `AccountMarginUpdate` |
+| `get_account()` | Typed `AccountSummaryUpdate` |
 | `mass_quote(...)` | 1–20 quote legs |
 | `batch_cancel(...)` | 1–20 order ids |
 | `batch_modify(...)` | 1–20 post-only amendments |
 
 REST reads:
 
-- `get_order(order_id)` and `get_order_by_client_id(client_id)` perform
-  authenticated plaintext status lookups.
+- `get_order(order_id)` and `get_order_by_client_id(client_id)` return the owner's encrypted private order row.
 - `await_terminal_status(...)` polls until filled, cancelled, or rejected.
-- `get_leverage()` returns typed leverage settings.
+- `get_leverage()` reports that the current edge has no leverage-read route
+  (`GET /api/v1/leverage` is 405). Use encrypted `update_leverage()` and the
+  WebSocket leverage stream.
 - `get_funding_rates()`, `get_open_interest()`, and `get_volume()` return
   public `serde_json::Value` snapshots.
 
-Plaintext lookup does not mean order flow is plaintext. Placement,
+Get Order is an encrypted private lookup; order flow remains encrypted. Placement,
 modification, cancellation, leverage update, account/open-order/position
 snapshots, and the supported batch commands are HPKE encrypted.
 
@@ -193,9 +201,14 @@ Do not infer SDK support merely because an edge route exists.
 
 - Identity: `AccountId`
 - Placement: `OrderAck`, `Confirmation`, `PlaceOrderOptions`
-- Orders: `OrderUpdate`, `OrderStatus`, `OrderUpdateType`, `CancelReason`
+- Orders: `OrderUpdate` (`price` is the submitted limit; optional
+  `avg_fill_price` is execution VWAP, and optional `trading_fee` /
+  `realized_pnl` are absent until the venue sends them; a negative
+  `trading_fee` is a maker rebate), `OrderStatus`, `OrderUpdateType`,
+  `CancelReason`
 - Positions/account: `PositionRow`, `PositionsSnapshot`, `BalanceUpdate`,
-  `AccountMarginUpdate`, `AccountMarginSummary`, `LeverageSettings`
+  `AccountSummaryUpdate`, `AccountSummary` (aliases `AccountMarginUpdate`,
+  `AccountMarginSummary`), `LeverageSettings`
 - Batch/MM: `MassQuoteLegInput`, `MassQuoteAck`, `BatchCancelAck`,
   `BatchModifyLegInput`, `BatchModifyAck`, `CountAck`, `TpslAck`
 - Enums: `Side`, `OrderType`, `TimeInForce`, `StpMode`

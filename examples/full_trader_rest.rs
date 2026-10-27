@@ -21,10 +21,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut client = live_mark::connect_rest().await?;
     let account_id = client.account().ok_or("account missing after connect")?;
-    println!(
-        "identity: account={account_id} scope={:?}",
-        client.token_scope()
-    );
+    println!("identity: account={account_id}");
 
     live_mark::cancel_sample_leftovers(&mut client).await?;
     let before_ids = live_mark::open_order_ids(&mut client).await?;
@@ -34,8 +31,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let account = client.get_account().await?;
     if let Some(s) = account.summary {
         println!(
-            "account free_collateral={} total_collateral={}",
-            s.free_collateral, s.total_collateral
+            "account equity={} available={} cash_balance={}",
+            s.equity, s.available, s.cash_balance
         );
     }
 
@@ -62,7 +59,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             false,
             None,
             None,
-            Some("sdk-rust-rest-demo".into()),
+            // A client id stays locked for 24 h, so each run needs its own.
+            Some(format!(
+                "sdk-rust-rest-demo-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)?
+                    .as_millis()
+            )),
             live_mark::post_only(),
         )
         .await?;
@@ -71,6 +74,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!("placed order_id={} success={}", ack.order_id, ack.success);
 
+    // A reprice is held to the same minimum rest time as a cancel.
+    live_mark::wait_before_cancel().await;
     live_mark::refresh_rest(&mut client).await?;
     let modify = client
         .modify_order(
@@ -89,7 +94,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     live_mark::wait_before_cancel().await;
     live_mark::refresh_rest(&mut client).await?;
-    let cancel = client.cancel_order(&ack.order_id, live_mark::SYMBOL).await?;
+    let cancel = client
+        .cancel_order(&ack.order_id, live_mark::SYMBOL)
+        .await?;
     if !cancel.success {
         return Err(format!("cancel rejected: {:?}", cancel.error.or(cancel.error_code)).into());
     }

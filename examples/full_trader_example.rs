@@ -19,8 +19,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use godark::{
-    Confirmation, Environment, GodarkClient, MassQuoteLegInput, OrderType, Side,
-    TimeInForce, TransportConfig,
+    Confirmation, Environment, GodarkClient, MassQuoteLegInput, OrderType, Side, TimeInForce,
+    TransportConfig,
 };
 
 #[path = "dotenv.rs"]
@@ -40,7 +40,6 @@ async fn main() {
     println!("{sep}");
     println!("This sample places post-only LIMIT orders only");
 
-    let legacy_key = dotenv::env_first(&["GODARK_API_KEY", "GDX_API_KEY"]);
     let edge_override = dotenv::env_first(&["GODARK_EDGE_URL", "GDX_EDGE_URL"]);
     println!(
         "Endpoint: {}",
@@ -64,40 +63,20 @@ async fn main() {
     let mut builder = GodarkClient::builder()
         .environment(Environment::Testnet)
         .transport(transport);
-    if let Some(legacy) = legacy_key {
-        builder = builder.api_key(legacy);
-        if let Some(account) = dotenv::env_first(&["GODARK_ACCOUNT", "GDX_ACCOUNT"]) {
-            builder = builder.account(account);
+    if let Some(account) = dotenv::env_first(&["GODARK_ACCOUNT", "GDX_ACCOUNT"]) {
+        builder = builder.account(account);
+    }
+    match dotenv::api_key_credentials() {
+        Ok((api_key_id, private_key)) => {
+            builder = builder.api_key_id(api_key_id).private_key(private_key);
         }
-    } else {
-        let Some(api_key_id) = dotenv::env_first(&["GODARK_API_KEY_ID", "GDX_API_KEY_ID"]) else {
-            eprintln!(
-                "Missing credentials. Set GODARK_API_KEY_ID/GODARK_API_SECRET/GODARK_PASSPHRASE \
-                 or legacy GODARK_API_KEY for localnet."
-            );
+        Err(e) => {
+            eprintln!("Missing credentials: {e}");
             std::process::exit(1);
-        };
-        let Some(api_secret) = dotenv::env_first(&["GODARK_API_SECRET", "GDX_API_SECRET"]) else {
-            eprintln!(
-                "Missing credentials. Set GODARK_API_KEY_ID/GODARK_API_SECRET/GODARK_PASSPHRASE \
-                 or legacy GODARK_API_KEY for localnet."
-            );
-            std::process::exit(1);
-        };
-        let Some(passphrase) = dotenv::env_first(&["GODARK_PASSPHRASE", "GDX_PASSPHRASE"]) else {
-            eprintln!(
-                "Missing credentials. Set GODARK_PASSPHRASE \
-                 or legacy GODARK_API_KEY for localnet."
-            );
-            std::process::exit(1);
-        };
-        builder = builder
-            .api_key_id(api_key_id)
-            .api_secret(api_secret)
-            .passphrase(passphrase);
+        }
     }
     if let Some(base_url) = edge_override.as_deref() {
-        builder = builder.base_url(dotenv::edge_ws_url(&base_url));
+        builder = builder.base_url(dotenv::edge_ws_url(base_url));
     }
     let config = match builder.build() {
         Ok(c) => c,
@@ -444,7 +423,6 @@ async fn main() {
         std::process::exit(1);
     }
 
-
     // Drain any sequencer pushes that arrived during the session.
     let mut snap_count = 0usize;
     while let Ok(snap) = positions_snapshot_rx.try_recv() {
@@ -473,17 +451,17 @@ async fn main() {
     while let Ok(a) = account_margin_rx.try_recv() {
         margin_count += 1;
         println!(
-            "MARGIN account={}  ts={}  isolated_margin={}  cross_im={}",
+            "SUMMARY account={}  ts={}  as_of_tx={}  {}",
             a.account,
             a.server_timestamp,
-            a.summary
-                .as_ref()
-                .map(|s| s.isolated_margin.as_str())
-                .unwrap_or(""),
-            a.summary
-                .as_ref()
-                .map(|s| s.cross_im.as_str())
-                .unwrap_or("")
+            a.as_of_tx,
+            a.summary.as_ref().map_or_else(
+                || "summary unknown".to_string(),
+                |s| format!(
+                    "equity={} available={} initial_margin={} maintenance_margin={}",
+                    s.equity, s.available, s.initial_margin, s.maintenance_margin
+                )
+            )
         );
     }
     let mut funding_count = 0usize;
@@ -542,13 +520,35 @@ fn drain_orders(rx: &mut tokio::sync::mpsc::Receiver<godark::OrderUpdate>, label
             if u.post_only { "  post_only=true" } else { "" },
         );
         println!(
-            "ORDER  {:?}  id={}  status={:?}  filled={}  remaining={}{badges}",
-            u.update_type, u.order_id, u.status, u.filled_qty, u.remaining_qty
+            "ORDER  {:?}  id={}  status={:?}  filled={}  remaining={}{badges}{}",
+            u.update_type,
+            u.order_id,
+            u.status,
+            u.filled_qty,
+            u.remaining_qty,
+            fill_economics_suffix(&u)
         );
     }
     if count > 0 {
         println!("  ({count} order update(s) {label})");
     }
+}
+
+/// Prints execution VWAP, fee, and realized PnL only when the venue sent them.
+/// `avg_fill_price` is never replaced with the submitted limit in `price`.
+/// A negative `trading_fee` is a maker rebate and is printed as received.
+fn fill_economics_suffix(update: &godark::OrderUpdate) -> String {
+    let mut out = String::new();
+    if let Some(avg) = &update.avg_fill_price {
+        out.push_str(&format!("  avg_fill_price={avg}"));
+    }
+    if let Some(fee) = &update.trading_fee {
+        out.push_str(&format!("  trading_fee={fee}"));
+    }
+    if let Some(pnl) = &update.realized_pnl {
+        out.push_str(&format!("  realized_pnl={pnl}"));
+    }
+    out
 }
 
 async fn abort_orders(
@@ -565,9 +565,7 @@ async fn abort_orders(
     if let Err(e) = live_mark::flatten_small_positions(rest, mark).await {
         eprintln!("{e}");
     }
-    if let Err(e) =
-        live_mark::assert_no_new_orders_or_positions(rest, before_ids, ours).await
-    {
+    if let Err(e) = live_mark::assert_no_new_orders_or_positions(rest, before_ids, ours).await {
         eprintln!("{e}");
     }
     client.disconnect().await;
@@ -580,10 +578,7 @@ async fn cancel_ours(client: &godark::GodarkClient, ids: &[String]) -> Result<()
         match client.cancel_order(id, SYMBOL).await {
             Ok(ca) if ca.success => println!("  cancel order_id={}", ca.order_id),
             Ok(ca) => {
-                let msg = format!(
-                    "cancel {id} rejected: {:?}",
-                    ca.error.or(ca.error_code)
-                );
+                let msg = format!("cancel {id} rejected: {:?}", ca.error.or(ca.error_code));
                 eprintln!("{msg}");
                 err = Some(msg);
             }

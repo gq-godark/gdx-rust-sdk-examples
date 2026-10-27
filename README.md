@@ -50,9 +50,9 @@ cp .env.example .env
 Required keys:
 
 - `GODARK_API_KEY_ID`
-- `GODARK_API_SECRET`
-- `GODARK_PASSPHRASE` — required for API key-pair auth. If it contains `$`,
-  wrap it in single quotes (`GODARK_PASSPHRASE='...'`) — `dotenvy` expands
+- `GODARK_PRIVATE_KEY`
+- `GODARK_PRIVATE_KEY` — required for API key-pair auth. If it contains `$`,
+  wrap it in single quotes (`GODARK_PRIVATE_KEY='...'`) — `dotenvy` expands
   unquoted `$VAR` sequences and will silently truncate the value.
 
 Optional:
@@ -60,7 +60,7 @@ Optional:
 - `GODARK_EDGE_URL` — override the edge URL (default: public testnet `wss://api.godark-dex.com` via the SDK Testnet environment preset).
 - `GDX_HPKE_STATIC_PUBLIC_KEY` — sequencer HPKE static public key (64 hex). Required for **localnet/devnet** encrypted trading Aliases: `GDX_HPKE_STATIC_PUBKEY`, `GODARK_HPKE_STATIC_PUBLIC_KEY`, `VITE_GDX_HPKE_STATIC_PUBKEY`.
 - `GODARK_ACCOUNT` — 32-byte account encoded as base58; only needed when
-  local static-key authentication does not return `account`.
+  the login reply does not return `account`.
 
 The OS environment always wins over `.env`.
 
@@ -68,7 +68,8 @@ The OS environment always wins over `.env`.
 
 ```bash
 GODARK_EDGE_URL=ws://127.0.0.1:13300
-GODARK_API_KEY=test-key-1
+GODARK_API_KEY_ID=<key_id>
+GODARK_PRIVATE_KEY_PATH=./godark-api-key.pem
 GODARK_ACCOUNT=<base58-32-byte-account>
 GDX_HPKE_STATIC_PUBLIC_KEY=1d61f116451fdfda1aa4aaf50b7200c3b362d0445bfa2d7ef1f80b3b8881a533
 gdx fund <base58-32-byte-account>
@@ -81,7 +82,7 @@ Copy `VITE_GDX_HPKE_STATIC_PUBKEY` from `gdx-web/.env.localnet` if your pin diff
 ### From a released ZIP (recommended for MMs)
 
 Download the latest `godark-rust-sdk-*.zip` from
-[GitHub Releases](https://github.com/gq-godark/gdx-rust-sdk-examples/releases)
+[GitLab Releases](https://gitlab.prod-env.goquant.io/godark/gdx-rust-sdk-examples/-/releases)
 and unzip it. The bundle contains the example sources under `examples/`, the
 vendored `godark` crate under `sdk/`, and a top-level `Cargo.toml` so
 recipients build with `cargo build --release --examples`.
@@ -90,7 +91,7 @@ recipients build with `cargo build --release --examples`.
 unzip godark-rust-sdk-*.zip
 cd godark-rust-sdk-*/
 cp .env.example .env
-# fill in GODARK_API_KEY_ID, GODARK_API_SECRET, GODARK_PASSPHRASE
+# fill in GODARK_API_KEY_ID, GODARK_PRIVATE_KEY, GODARK_PRIVATE_KEY
 
 cargo build --release --examples
 ./target/release/examples/quickstart
@@ -104,7 +105,7 @@ itself comes from the vendored copy in the zip.
 ### From a git clone (development)
 
 ```bash
-git clone https://github.com/gq-godark/gdx-rust-sdk-examples.git
+git clone https://gitlab.prod-env.goquant.io/godark/gdx-rust-sdk-examples.git
 cd gdx-rust-sdk-examples
 cp .env.example .env
 # fill in credentials
@@ -138,18 +139,21 @@ integer price or size input; invalid strings are rejected.
 
 ## Current SDK flow
 
-`sdk/UPSTREAM_REF` is `92e087b52f00f9457b73978e6101dff1a270c20a`. Follow this
+`sdk/UPSTREAM_REF` is `83cb22d08f185f3c5d7de3979049c421b4b5e939`. Follow this
 order. Environment **names** (values live in `.env`):
 
-- `GODARK_API_KEY_ID`, `GODARK_API_SECRET`, `GODARK_PASSPHRASE`
+- `GODARK_API_KEY_ID`, `GODARK_PRIVATE_KEY`, `GODARK_PRIVATE_KEY`
 - optional: `GODARK_EDGE_URL`, `GODARK_REST_URL`, `GDX_HPKE_STATIC_PUBLIC_KEY`, `GODARK_ACCOUNT`
 
 1. **Install** — `cargo build --release --examples` from a clone or unzipped bundle.
-2. **REST auth** — `GodarkRestClient::connect` calls `POST /api/v1/auth/token`
-   with `grant_type=client_credentials` and stores `access_token`.
-3. **WebSocket login** — `GodarkClient::connect` uses that REST access token
-   on the `/ws/v1` `login` frame. The socket does not accept
-   `key_id:secret:passphrase`.
+2. **REST auth** — each protected request is Ed25519 signed
+   (`API-Key`, `API-Timestamp`, and `API-Signature`). There is
+   no `POST /api/v1/auth/token`. The edge does not return the account; set
+   `GODARK_ACCOUNT` (local stack `4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`).
+   `GET /api/v1/time`, `/instruments`, and `/rate-limits` stay unsigned.
+3. **WebSocket login** — key-pair login signs `{timestamp}GET/ws/v1` with
+   Ed25519 and sends `api_key`, timestamp, and signature.
+   It does not mint a REST access token.
 4. **Subscribe** — channels are `orders`, `positions`, `volume`,
    `open_interest`, `funding_rate`. `/ws/v1` has no `trades` or L2 book.
    Call `take_open_orders_snapshot_receiver()` before `connect`. The SDK
@@ -159,10 +163,7 @@ order. Environment **names** (values live in `.env`):
    post-only limit at least 500 away from the live mark). `slippage_bps` is
    only for `MARKET` and `STOP_MARKET`.
    `peg_offset_bps` does not imply post-only; set `post_only` yourself.
-6. **Client order id** — registered only after a successful WebSocket place.
-   The local cache is written only after `POST /api/v1/orders/_register_coid`
-   returns HTTP 200. REST `place_order` forwards the id in the body and does
-   **not** register it.
+6. **Client order id** — a bot-generated id is sealed inside the encrypted place. The sequencer owns the live mapping. There is no `_register_coid`. If the place outcome is unknown, query by that id before retrying, then cancel the venue order id. Disconnect does not cancel resting orders.
 7. **Read position** — REST `get_positions()` or the `positions` subscription
    via `take_positions_snapshot_receiver()`.
 8. **Cancel** — `cancel_order(order_id, symbol)` (WebSocket or REST).
@@ -218,7 +219,7 @@ The source of truth for what ships is always
 
 CI publishes a tagged `godark-rust-sdk-*.zip` on every push to
 `main` via `.github/workflows/release.yml`; download from
-[GitHub Releases](https://github.com/gq-godark/gdx-rust-sdk-examples/releases).
+[GitLab Releases](https://gitlab.prod-env.goquant.io/godark/gdx-rust-sdk-examples/-/releases).
 
 ## Layout
 

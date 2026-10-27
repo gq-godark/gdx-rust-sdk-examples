@@ -48,12 +48,16 @@ fn normalize_inbound_value(val: &Value) -> Value {
         "pong" if code == 0 => serde_json::json!({ "type": "pong" }),
         "login" => {
             if code != 0 {
-                serde_json::json!({
+                let mut auth = serde_json::json!({
                     "type": "auth_result",
                     "success": false,
                     "error": resolved_err("authentication failed"),
                     "error_code": admit_code
-                })
+                });
+                if let Some(retry_after_ms) = data.and_then(|v| v.get("retry_after_ms")).cloned() {
+                    auth["retry_after_ms"] = retry_after_ms;
+                }
+                auth
             } else if let Some(d) = data.and_then(|v| v.as_object()) {
                 serde_json::json!({
                     "type": "auth_result",
@@ -62,10 +66,6 @@ fn normalize_inbound_value(val: &Value) -> Value {
                     "account_id": d.get("account_id"),
                     "session_id": d.get("session_id"),
                     "token_expires_at": d.get("token_expires_at"),
-                    "cancel_on_disconnect": d
-                        .get("cancel_on_disconnect")
-                        .cloned()
-                        .unwrap_or(Value::Bool(false)),
                     "conn_id": d.get("conn_id").cloned().unwrap_or(Value::Null),
                 })
             } else {
@@ -122,14 +122,38 @@ fn normalize_inbound_value(val: &Value) -> Value {
             }
         }
         "order.place" | "order.cancel" | "order.modify" | "order.mass_quote"
-        | "order.batch_cancel" | "order.batch_modify" => {
+        | "order.batch_cancel" | "order.batch_modify" | "order.encrypted" => {
+            // Edge replies to a binary encrypted order with op order.encrypted.
+            // id is the decimal header correlation when data omits it.
+            let wire_id = val.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let data_obj = data.and_then(|v| v.as_object());
+            let mut correlation = data_obj.and_then(|obj| obj.get("correlation_id")).cloned();
+            if correlation.is_none()
+                && op == "order.encrypted"
+                && !wire_id.is_empty()
+                && wire_id.bytes().all(|b| b.is_ascii_digit())
+            {
+                correlation = Some(Value::String(wire_id.to_string()));
+            }
+            let error_code = data_obj
+                .and_then(|obj| obj.get("error_code"))
+                .cloned()
+                .or_else(|| val.get("error_code").cloned());
             if code != 0 {
-                serde_json::json!({
+                let mut err = serde_json::json!({
                     "type": "error",
                     "message": resolved_err("order error"),
-                    "error_code": admit_code
-                })
-            } else if let Some(d) = data.and_then(|v| v.as_object()) {
+                });
+                if let Some(correlation) = correlation {
+                    err["correlation_id"] = correlation;
+                }
+                if let Some(error_code) = error_code {
+                    err["error_code"] = error_code;
+                } else if let Some(admit_code) = admit_code {
+                    err["error_code"] = Value::from(admit_code);
+                }
+                err
+            } else if let Some(d) = data_obj {
                 if d.get("message_type").is_some()
                     && (d.contains_key("ciphertext") || d.contains_key("encrypted_body"))
                 {
@@ -148,14 +172,20 @@ fn normalize_inbound_value(val: &Value) -> Value {
                         "conn_id": d.get("conn_id").cloned().unwrap_or(Value::Null),
                     })
                 } else {
-                    serde_json::json!({
-                        "type": "ack",
-                        "success": d.get("success").cloned().unwrap_or(Value::Bool(true)),
-                        "order_id": d.get("order_id"),
-                        "sequence": d.get("sequence"),
-                        "error": d.get("error"),
-                        "error_code": d.get("error_code")
-                    })
+                    {
+                        let mut ack = serde_json::json!({
+                            "type": "ack",
+                            "success": d.get("success").cloned().unwrap_or(Value::Bool(true)),
+                            "order_id": d.get("order_id"),
+                            "sequence": d.get("sequence"),
+                            "error": d.get("error"),
+                            "error_code": d.get("error_code")
+                        });
+                        if let Some(correlation) = correlation.clone() {
+                            ack["correlation_id"] = correlation;
+                        }
+                        ack
+                    }
                 }
             } else {
                 serde_json::json!({ "type": "error", "message": "invalid order response" })
@@ -193,6 +223,37 @@ fn normalize_inbound_value(val: &Value) -> Value {
     }
 }
 
+/// Non-zero correlation on a normalized ack or error. Decimal or 32-char hex.
+fn reply_correlation(val: &Value) -> Option<u128> {
+    let raw = val.get("correlation_id")?;
+    let parsed = if let Some(n) = raw.as_u64() {
+        u128::from(n)
+    } else {
+        let text = raw.as_str()?.trim();
+        if text.len() == 32 && text.chars().all(|c| c.is_ascii_hexdigit()) {
+            u128::from_str_radix(text, 16).ok()?
+        } else {
+            text.parse().ok()?
+        }
+    };
+    (parsed != 0).then_some(parsed)
+}
+
+/// Reply to an edge `{"op":"ping","id":..}` with `{"op":"pong","id":<same id>}`.
+/// The reply goes through the write loop like every other frame.
+fn edge_ping_reply(val: &Value) -> Option<Message> {
+    if val.get("op").and_then(|v| v.as_str()) != Some("ping") {
+        return None;
+    }
+    let pong = serde_json::json!({
+        "op": "pong",
+        "id": val.get("id").cloned().unwrap_or(Value::Null),
+    });
+    serde_json::to_string(&pong)
+        .ok()
+        .map(|text| Message::Text(text.into()))
+}
+
 /// Internal message types sent from the recv loop to the owner.
 #[derive(Debug)]
 pub enum TransportEvent {
@@ -206,6 +267,9 @@ pub enum TransportEvent {
     /// Cleartext `system_health` / `health_report`.
     SystemHealth(Value),
     EncryptedPush(Value),
+    /// JSON ack or error that carries a correlation id. The client completes
+    /// the matching encrypted-command waiter and leaves the single command slot.
+    CorrelatedReply(Value),
     PublicMessage(Value),
     HpkeSetupReply {
         conn_id: u64,
@@ -254,6 +318,21 @@ pub struct EdgeTransport {
     connected: bool,
 }
 
+impl Drop for EdgeTransport {
+    fn drop(&mut self) {
+        for handle in [
+            self.heartbeat_handle.take(),
+            self.recv_handle.take(),
+            self.write_handle.take(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            handle.abort();
+        }
+    }
+}
+
 impl EdgeTransport {
     pub fn new(url: &str, transport: TransportConfig) -> Self {
         Self {
@@ -293,6 +372,7 @@ impl EdgeTransport {
         let write_handle = tokio::spawn(Self::write_loop(ws_write, write_rx, event_tx.clone()));
         let recv_tracker = Arc::clone(&heartbeat_tracker);
         let recv_pending_sub = Arc::clone(&self.pending_sub);
+        let recv_write = write_tx.clone();
         let recv_handle = tokio::spawn(Self::recv_loop(
             ws_read,
             event_tx.clone(),
@@ -300,6 +380,7 @@ impl EdgeTransport {
             session_rx,
             recv_pending_sub,
             recv_tracker,
+            recv_write,
         ));
 
         let hb_write_tx = write_tx.clone();
@@ -457,12 +538,34 @@ impl EdgeTransport {
         }
     }
 
+    pub async fn authenticate_signed(
+        &self,
+        api_key: &str,
+        timestamp_ms: i64,
+        signature: &str,
+    ) -> Result<Value, GodarkError> {
+        let payload = serde_json::json!({
+            "id": Uuid::new_v4().to_string(),
+            "op": "login",
+            "args": {
+                "api_key": api_key,
+                "timestamp": timestamp_ms,
+                "signature": signature
+            }
+        });
+        self.authenticate_payload(payload).await
+    }
+
     pub async fn authenticate(&self, token: &str) -> Result<Value, GodarkError> {
         let payload = serde_json::json!({
             "id": Uuid::new_v4().to_string(),
             "op": "login",
             "args": { "token": token }
         });
+        self.authenticate_payload(payload).await
+    }
+
+    async fn authenticate_payload(&self, payload: Value) -> Result<Value, GodarkError> {
         let (tx, rx) = oneshot::channel();
         let cmd = PendingCommand { tx };
         self.cmd_tx
@@ -523,6 +626,7 @@ impl EdgeTransport {
         mut session_rx: mpsc::Receiver<PendingSession>,
         pending_sub: Arc<Mutex<Option<PendingSubscription>>>,
         heartbeat_tracker: Arc<Mutex<HeartbeatTracker>>,
+        write_tx: mpsc::Sender<Message>,
     ) {
         let mut pending_cmd: Option<PendingCommand> = None;
         let mut pending_session: Option<PendingSession> = None;
@@ -580,6 +684,10 @@ impl EdgeTransport {
                         Message::Text(text) => {
                             let text_str: &str = text.as_ref();
                             let Ok(val) = serde_json::from_str::<Value>(text_str) else { continue };
+                            if let Some(pong) = edge_ping_reply(&val) {
+                                let _ = write_tx.send(pong).await;
+                                continue;
+                            }
                             let val = normalize_inbound_value(&val);
                             Self::dispatch(
                                 &val,
@@ -687,7 +795,11 @@ impl EdgeTransport {
                     .await;
             }
             "ack" => {
-                if let Some(cmd) = pending_cmd.take() {
+                if reply_correlation(val).is_some() {
+                    let _ = event_tx
+                        .send(TransportEvent::CorrelatedReply(val.clone()))
+                        .await;
+                } else if let Some(cmd) = pending_cmd.take() {
                     let _ = cmd.tx.send(val.clone());
                 }
             }
@@ -695,22 +807,28 @@ impl EdgeTransport {
             // subscribe waiter is armed. Resolving only `pending_cmd` left
             // `subscribe()` hanging until the command timeout.
             "error" => {
-                let sub_armed = pending_sub
-                    .lock()
-                    .map(|slot| slot.is_some())
-                    .unwrap_or(false);
-                if sub_armed && pending_cmd.is_none() {
-                    if let Ok(mut slot) = pending_sub.lock() {
-                        if let Some(sub) = slot.take() {
-                            let msg = val
-                                .get("message")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("channel error");
-                            let _ = sub.tx.send(Err(GodarkError::Connection(msg.to_string())));
+                if reply_correlation(val).is_some() {
+                    let _ = event_tx
+                        .send(TransportEvent::CorrelatedReply(val.clone()))
+                        .await;
+                } else {
+                    let sub_armed = pending_sub
+                        .lock()
+                        .map(|slot| slot.is_some())
+                        .unwrap_or(false);
+                    if sub_armed && pending_cmd.is_none() {
+                        if let Ok(mut slot) = pending_sub.lock() {
+                            if let Some(sub) = slot.take() {
+                                let msg = val
+                                    .get("message")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("channel error");
+                                let _ = sub.tx.send(Err(GodarkError::Connection(msg.to_string())));
+                            }
                         }
+                    } else if let Some(cmd) = pending_cmd.take() {
+                        let _ = cmd.tx.send(val.clone());
                     }
-                } else if let Some(cmd) = pending_cmd.take() {
-                    let _ = cmd.tx.send(val.clone());
                 }
             }
             _ => {}
@@ -805,6 +923,23 @@ mod tests {
     // ergonomics (and original assertions) without growing more lines.
     fn make_sub_slot(sub: Option<PendingSubscription>) -> Arc<Mutex<Option<PendingSubscription>>> {
         Arc::new(Mutex::new(sub))
+    }
+
+    #[test]
+    fn login_reply_omits_cancel_on_disconnect() {
+        let normalized = normalize_inbound_value(&json!({
+            "id": "c-1",
+            "op": "login",
+            "code": 0,
+            "data": {
+                "account": "11111111111111111111111111111111",
+                "conn_id": 7,
+                "cancel_on_disconnect": true
+            }
+        }));
+        assert_eq!(normalized["type"], "auth_result");
+        assert!(normalized.get("cancel_on_disconnect").is_none());
+        assert_eq!(normalized["conn_id"], 7);
     }
 
     #[test]
@@ -1305,6 +1440,58 @@ mod tests {
             Some(TransportEvent::Disconnected) => {}
             other => panic!("expected Disconnected second, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn edge_ping_produces_pong_with_same_id() {
+        use tokio_tungstenite::tungstenite::Message;
+
+        let reply = super::edge_ping_reply(&json!({"id": "edge-hb", "op": "ping"}))
+            .expect("ping gets a reply");
+        let Message::Text(text) = reply else {
+            panic!("pong must be a text frame");
+        };
+        let pong: serde_json::Value = serde_json::from_str(text.as_ref()).unwrap();
+        assert_eq!(pong, json!({"op": "pong", "id": "edge-hb"}));
+        assert!(super::edge_ping_reply(&json!({"type": "pong"})).is_none());
+        assert!(super::edge_ping_reply(&json!({"op": "subscribe", "id": "x"})).is_none());
+    }
+
+    #[tokio::test]
+    async fn edge_ping_is_answered_on_the_socket() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            ws.send(Message::Text(r#"{"id":"edge-hb","op":"ping"}"#.into()))
+                .await
+                .unwrap();
+            while let Some(Ok(msg)) = ws.next().await {
+                if let Message::Text(text) = msg {
+                    let val: serde_json::Value = serde_json::from_str(text.as_ref()).unwrap();
+                    if val["op"] == "pong" {
+                        return val;
+                    }
+                }
+            }
+            panic!("socket closed before pong");
+        });
+
+        let mut transport = EdgeTransport::new(
+            &format!("ws://{addr}/ws/v1"),
+            crate::config::TransportConfig::default(),
+        );
+        transport.connect().await.expect("connect");
+        let pong = tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .expect("pong within 5 s")
+            .unwrap();
+        assert_eq!(pong, json!({"op": "pong", "id": "edge-hb"}));
+        transport.disconnect().await;
     }
 
     /// write_loop / heartbeat ping-fail must surface Disconnected (#56) so the

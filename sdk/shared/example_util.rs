@@ -1,4 +1,6 @@
-//! Shared env helpers for in-repo examples (edge URL, HPKE pin, JWT login).
+//! Shared env helpers for in-repo examples (edge URL, HPKE pin, API key).
+
+#![allow(dead_code)]
 
 use std::env;
 use std::time::Duration;
@@ -57,6 +59,12 @@ pub fn hpke_pin() -> Option<String> {
     ])
 }
 
+fn is_local_edge(edge: &str) -> bool {
+    let host = edge.to_ascii_lowercase();
+    host.contains("127.0.0.1") || host.contains("localhost")
+}
+
+#[allow(dead_code)]
 pub fn rest_base_from_edge(edge_ws: &str) -> String {
     let u = edge_ws.trim_end_matches('/');
     if let Some(rest) = u.strip_prefix("wss://") {
@@ -68,42 +76,8 @@ pub fn rest_base_from_edge(edge_ws: &str) -> String {
     }
 }
 
-#[allow(dead_code)]
-pub async fn issue_ws_token(
-    edge_url: &str,
-    api_key_id: &str,
-    api_secret: &str,
-    passphrase: &str,
-) -> Result<String, GodarkError> {
-    let rest_url = rest_base_from_edge(edge_url);
-    let response = reqwest::Client::new()
-        .post(format!("{rest_url}/api/v1/auth/token"))
-        .json(&serde_json::json!({
-            "grant_type": "client_credentials",
-            "client_id": api_key_id,
-            "client_secret": api_secret,
-            "passphrase": passphrase,
-        }))
-        .send()
-        .await
-        .map_err(|e| GodarkError::Authentication(format!("auth/token request failed: {e}")))?;
-    let status = response.status();
-    let body: serde_json::Value = response
-        .json()
-        .await
-        .map_err(|e| GodarkError::Authentication(format!("invalid auth/token response: {e}")))?;
-    let data = body.get("data").unwrap_or(&body);
-    data.get("access_token")
-        .or_else(|| data.get("token"))
-        .and_then(serde_json::Value::as_str)
-        .filter(|token| !token.is_empty())
-        .map(ToOwned::to_owned)
-        .ok_or_else(|| {
-            GodarkError::Authentication(format!(
-                "auth/token returned {status} without access_token"
-            ))
-        })
-}
+/// Local-stack account. The edge binds it to the API key and does not return it.
+pub const LOCAL_STACK_ACCOUNT: &str = "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM";
 
 /// Human decimal price string for examples (override with `GODARK_E2E_PRICE`).
 #[allow(dead_code)]
@@ -128,6 +102,90 @@ pub fn sample_qty() -> String {
     env_first_many(&["GODARK_E2E_QTY", "GDX_E2E_QTY"]).unwrap_or_else(|| "0.01".into())
 }
 
+/// PKCS#8 PEM text or a path to a PEM file, from `*_PRIVATE_KEY` then `*_PRIVATE_KEY_PATH`.
+pub fn private_key_env() -> Option<String> {
+    env_first("GODARK_PRIVATE_KEY", "GDX_PRIVATE_KEY")
+        .or_else(|| env_first("GODARK_PRIVATE_KEY_PATH", "GDX_PRIVATE_KEY_PATH"))
+}
+
+/// Localnet tick sizes, used when `/api/v1/instruments` is unreachable.
+fn localnet_tick(symbol: &str) -> &'static str {
+    match symbol {
+        s if s.starts_with("ETH") => "0.05",
+        s if s.starts_with("SOL") => "0.01",
+        _ => "0.5",
+    }
+}
+
+/// Price step for `symbol` from `GET /api/v1/instruments`, else the localnet tick.
+#[allow(dead_code)]
+pub async fn tick_size(symbol: &str) -> String {
+    let url = format!(
+        "{}/api/v1/instruments",
+        rest_base_from_edge(&default_edge_url())
+    );
+    let fetched = async {
+        let body: serde_json::Value = reqwest::get(&url).await.ok()?.json().await.ok()?;
+        body["data"]["instruments"]
+            .as_array()?
+            .iter()
+            .find(|row| row["symbol"] == symbol)
+            .and_then(|row| row["tick_size"].as_f64())
+            .map(|tick| format!("{tick}"))
+    }
+    .await;
+    fetched.unwrap_or_else(|| localnet_tick(symbol).to_string())
+}
+
+fn parse_scaled(raw: &str) -> Option<(i128, u32)> {
+    let s = raw.trim();
+    let (neg, body) = match s.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, s),
+    };
+    let (whole, frac) = body.split_once('.').unwrap_or((body, ""));
+    if (whole.is_empty() && frac.is_empty())
+        || !whole.bytes().all(|b| b.is_ascii_digit())
+        || !frac.bytes().all(|b| b.is_ascii_digit())
+        || frac.len() > 18
+    {
+        return None;
+    }
+    let mantissa: i128 = format!("{whole}{frac}").parse().ok()?;
+    Some((if neg { -mantissa } else { mantissa }, frac.len() as u32))
+}
+
+/// Round a positive decimal `price` to the nearest multiple of `tick` (half up).
+/// The result has as many decimals as `tick`.
+#[allow(dead_code)]
+pub fn round_to_tick(price: &str, tick: &str) -> String {
+    let (p, ps) = parse_scaled(price).expect("price decimal");
+    let (t, ts) = parse_scaled(tick).expect("tick decimal");
+    assert!(t > 0, "tick must be positive");
+    let scale = ps.max(ts);
+    let p = p * 10_i128.pow(scale - ps);
+    let t = t * 10_i128.pow(scale - ts);
+    let steps = (p + t / 2) / t;
+    let value = steps * t / 10_i128.pow(scale - ts);
+    if ts == 0 {
+        return value.to_string();
+    }
+    let unit = 10_i128.pow(ts);
+    format!(
+        "{}.{:0width$}",
+        value / unit,
+        value % unit,
+        width = ts as usize
+    )
+}
+
+/// `mark + delta`, rounded to `tick`. For sample prices only.
+#[allow(dead_code)]
+pub fn price_near(mark: &str, delta: f64, tick: &str) -> String {
+    let value = mark.trim().parse::<f64>().expect("mark decimal") + delta;
+    round_to_tick(&format!("{value:.8}"), tick)
+}
+
 pub fn apply_hpke_pin(mut builder: GodarkConfigBuilder) -> GodarkConfigBuilder {
     if let Some(pin) = hpke_pin() {
         builder = builder.hpke_static_public_key_hex(pin);
@@ -143,31 +201,23 @@ pub async fn local_trading_config(transport: TransportConfig) -> Result<GodarkCo
         .auto_reconnect(false)
         .transport(transport);
     builder = apply_hpke_pin(builder);
-
-    // Legacy static key (localnet test-key-1) wins when set — matches examples repos
-    // and avoids devnet id+secret in the shell overriding a local .env api_key.
-    if let Some(legacy) = env_first_many(&["GODARK_API_KEY", "GDX_API_KEY"]) {
-        if let Some(account) = env_first_many(&["GODARK_ACCOUNT", "GDX_ACCOUNT"]) {
-            builder = builder.account(account);
-        }
-        return builder.api_key(legacy).build();
+    if let Some(account) = env_first_many(&["GODARK_ACCOUNT", "GDX_ACCOUNT"]) {
+        builder = builder.account(account);
+    } else if is_local_edge(&edge) {
+        builder = builder.account(LOCAL_STACK_ACCOUNT);
     }
 
     let api_key_id = env_first("GODARK_API_KEY_ID", "GDX_API_KEY_ID");
-    let api_secret = env_first("GODARK_API_SECRET", "GDX_API_SECRET");
-    let passphrase = env_first("GODARK_PASSPHRASE", "GDX_PASSPHRASE");
-    if let (Some(id), Some(sec), Some(pass)) = (api_key_id, api_secret, passphrase) {
-        // GodarkClient::connect mints POST /api/v1/auth/token and logs the
-        // WebSocket in with that access_token. Do not send key:secret:passphrase.
-        return builder
-            .api_key_id(id)
-            .api_secret(sec)
-            .passphrase(pass)
-            .build();
+    if let (Some(id), Some(pem)) = (api_key_id, private_key_env()) {
+        // WebSocket login signs GET /ws/v1. The private key never goes on the socket.
+        return builder.api_key_id(id).private_key(pem).build();
+    }
+    if let Some(legacy) = env_first_many(&["GODARK_API_KEY", "GDX_API_KEY"]) {
+        return builder.api_key(legacy).build();
     }
 
     Err(GodarkError::Config(
-        "set GODARK_API_KEY_ID, GODARK_API_SECRET, GODARK_PASSPHRASE (or GODARK_API_KEY)".into(),
+        "set GODARK_API_KEY_ID and GODARK_PRIVATE_KEY (PEM) or GODARK_PRIVATE_KEY_PATH".into(),
     ))
 }
 

@@ -10,9 +10,11 @@ use crate::enums::{CancelReason, OrderStatus, OrderType, OrderUpdateType, Side, 
 
 /// GoDark L2 account identifier (32 bytes, displayed as a Solana-style base58 address).
 ///
-/// The authenticated edge returns this value in the `account` field and in the
-/// access JWT `sub` claim. It is also bound into every HPKE info string and
-/// encrypted command body.
+/// WebSocket login returns this value in the `account` field. REST does not:
+/// the edge resolves the account from the API key, so REST callers set it with
+/// `.account()` or `GODARK_ACCOUNT`. It is bound into every HPKE info string and
+/// encrypted command body. The local-stack account is
+/// `4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct AccountId([u8; 32]);
 
@@ -132,14 +134,10 @@ pub struct PlaceOrderOptions {
     pub stop_loss_price: Option<String>,
     /// Max walk vs mark for market / stop-market (basis points). `None` → venue max.
     pub slippage_bps: Option<u32>,
-    /// Cleartext client order id. After a successful WebSocket place ack,
-    /// [`GodarkClient`](crate::GodarkClient) posts this id to
-    /// `POST /api/v1/orders/_register_coid` with the header correlation id
-    /// (decimal `u128`) and the decimal `order_id`. The process-local cache is
-    /// written only after HTTP 200. A non-200 response fails the place call.
-    /// The edge arms place correlation for WebSocket Place only, so
-    /// [`GodarkRestClient`](crate::GodarkRestClient) place leaves this id
-    /// unregistered on the edge.
+    /// Bot client id. Sealed inside `PlaceOrderInput`. The sequencer maps
+    /// `(account, client_order_id)` to the venue order while that order is live
+    /// and returns the original order on a duplicate live place. There is no
+    /// edge registration call.
     pub client_order_id: Option<String>,
 }
 
@@ -295,6 +293,19 @@ pub struct OrderUpdate {
     pub post_only: bool,
     pub correlation_id: u128,
     pub timestamp: u64,
+    /// Volume-weighted average fill price, exact decimal string. Absent before
+    /// any fill. This is never the order's limit price.
+    #[serde(default)]
+    pub avg_fill_price: Option<String>,
+    /// Trading fee, exact decimal string. Negative values are maker rebates.
+    #[serde(default)]
+    pub trading_fee: Option<String>,
+    /// Realized PnL, exact decimal string. Absent when the fill did not realize PnL.
+    #[serde(default)]
+    pub realized_pnl: Option<String>,
+    /// Child venue id when a stop parent becomes `TRIGGERED`.
+    #[serde(default)]
+    pub triggered_order_id: Option<String>,
 }
 
 /// Authenticated user profile (`GET /api/v1/auth/me`, session JWT only).
@@ -381,6 +392,10 @@ pub struct PositionsSnapshot {
     /// Echoed from the original `SubscribePositions` request — present on
     /// `Initial` snapshots only.
     pub correlation_id: Option<u128>,
+    /// L2 transactions applied when the snapshot was built. Same counter as
+    /// [`AccountSummaryUpdate::as_of_tx`].
+    #[serde(default)]
+    pub as_of_tx: u64,
 }
 
 /// Unified component health report routed via the trading WS.
@@ -405,6 +420,49 @@ pub struct FundingRateUpdate {
     pub timestamp: u64,
     /// Last applied hourly rate, decimal fraction.
     pub last_funding_rate: String,
+}
+
+/// Private order row from decrypted `GetOrderReply`.
+///
+/// Working, parked, and retained terminal orders share this shape. `quantity`
+/// is the original size. Unknown ids and orders owned by another account are
+/// both [`crate::GodarkError::NotFound`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderRow {
+    pub order_id: String,
+    pub symbol_id: u64,
+    pub side: Side,
+    pub order_type: OrderType,
+    pub price: String,
+    pub quantity: String,
+    pub filled_qty: String,
+    pub remaining_qty: String,
+    pub order_status: OrderStatus,
+    pub time_in_force: TimeInForce,
+    pub leverage: u32,
+    pub timestamp: u64,
+    pub correlation_id: u128,
+    pub expiry_time: Option<u64>,
+    pub reduce_only: bool,
+    pub post_only: bool,
+    pub take_profit: Option<String>,
+    pub stop_loss: Option<String>,
+    /// Proto `TpslStatus` value, when set.
+    pub tpsl_status: Option<i32>,
+    /// Proto `CloseReason` value, when set.
+    pub close_reason: Option<i32>,
+    pub peg_offset_bps: Option<i32>,
+    pub trigger_price: Option<String>,
+    pub avg_fill_price: Option<String>,
+    pub cancel_reason: Option<CancelReason>,
+    pub reject_reason_code: Option<u32>,
+    pub realized_pnl: Option<String>,
+    pub trading_fee: Option<String>,
+    pub terminal_timestamp: Option<u64>,
+    pub client_order_id: Option<String>,
+    /// Child venue id when this row is a triggered stop parent.
+    #[serde(default)]
+    pub triggered_order_id: Option<String>,
 }
 
 /// One working order from a [`OpenOrdersSnapshot`].
@@ -438,34 +496,50 @@ pub struct OpenOrdersSnapshot {
     pub correlation_id: u128,
 }
 
-/// Authoritative account-level margin summary. All amounts are decimal strings.
-/// `free_collateral` is the server-computed amount available to open new orders
-/// (already deducts margin reserved by resting orders), so render it directly
-/// rather than recomputing it.
+/// Authoritative account totals from the sequencer. All amounts are decimal
+/// strings. Render them directly; do not recompute them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccountMarginSummary {
-    pub total_collateral: String,
+pub struct AccountSummary {
+    /// Ledger cash, no unrealized PnL.
+    pub cash_balance: String,
+    /// Mark unrealized PnL across open positions (signed).
+    pub unrealized_pnl: String,
+    /// `cash_balance` plus unrealized PnL (signed).
+    pub equity: String,
+    /// Cash locked by open positions.
     pub position_margin: String,
-    pub reserved_order_margin: String,
-    pub free_collateral: String,
-    /// Isolated cash locks (no UPL).
-    pub isolated_margin: String,
-    /// Isolated cash + isolated UPL, floored per position.
-    pub isolated_equity: String,
-    /// Cross position IM (no order holds).
-    pub cross_im: String,
+    /// Margin locked by resting orders.
+    pub order_margin: String,
+    /// `position_margin + order_margin`.
+    pub initial_margin: String,
+    pub maintenance_margin: String,
+    /// Buying power for a new open.
+    pub available: String,
+    /// Cash a withdrawal can take.
+    pub withdrawable: String,
+    /// Payouts debited on L2 and not yet paid on L1.
+    pub pending_withdrawals: String,
+    /// Lifetime realized PnL against average entry (signed).
+    pub realized_pnl: String,
 }
 
-/// Dedicated account-margin push for a user. Emitted whenever collateral,
-/// positions, or resting-order holds change.
+/// Account summary push (`account_update`, proto `AccountSummaryUpdate`).
+/// Emitted whenever collateral, positions, or resting-order holds change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccountMarginUpdate {
+pub struct AccountSummaryUpdate {
     pub account: AccountId,
     /// Sequencer wall-clock timestamp when the summary was computed, ns.
     pub server_timestamp: u64,
-    /// Absent if the sequencer did not include a summary.
-    pub summary: Option<AccountMarginSummary>,
+    /// `None` means unknown (plaintext `"summary": null`), not zero.
+    pub summary: Option<AccountSummary>,
+    /// L2 transactions applied when the summary was computed.
+    pub as_of_tx: u64,
 }
+
+/// Old name kept so existing callers compile.
+pub type AccountMarginSummary = AccountSummary;
+/// Old name kept so existing callers compile.
+pub type AccountMarginUpdate = AccountSummaryUpdate;
 
 #[cfg(test)]
 mod tests {
@@ -519,6 +593,10 @@ mod tests {
             post_only: false,
             correlation_id: 999,
             timestamp: 1_700_000_000,
+            avg_fill_price: Some("68043.125".to_string()),
+            trading_fee: Some("-0.125".to_string()),
+            realized_pnl: Some("12.50".to_string()),
+            triggered_order_id: None,
         };
         assert_eq!(u.order_id, "o1");
         assert_eq!(u.account, AccountId::default());
@@ -535,6 +613,15 @@ mod tests {
         assert_eq!(u.reject_reason.as_deref(), Some("bad"));
         assert_eq!(u.correlation_id, 999);
         assert_eq!(u.timestamp, 1_700_000_000);
+        assert_eq!(u.avg_fill_price.as_deref(), Some("68043.125"));
+        assert_eq!(u.trading_fee.as_deref(), Some("-0.125"));
+        assert_eq!(u.realized_pnl.as_deref(), Some("12.50"));
+
+        let without_economics = r#"{"order_id":"o1","account":"11111111111111111111111111111111","symbol_id":200,"side":"Sell","status":"PartiallyFilled","update_type":"PartiallyFilled","price":"1.5","quantity":"10","filled_qty":"3","remaining_qty":"7","cum_fill":"4.5","cancel_reason":"UserRequested","reject_reason":"bad","msg":"detail","reduce_only":true,"post_only":false,"correlation_id":999,"timestamp":1700000000}"#;
+        let absent: OrderUpdate = serde_json::from_str(without_economics).expect("deserialize");
+        assert!(absent.avg_fill_price.is_none());
+        assert!(absent.trading_fee.is_none());
+        assert!(absent.realized_pnl.is_none());
     }
 
     #[test]
@@ -568,6 +655,10 @@ mod tests {
             post_only: false,
             correlation_id: 0,
             timestamp: 0,
+            avg_fill_price: None,
+            trading_fee: None,
+            realized_pnl: None,
+            triggered_order_id: None,
         };
         let _ = ou.clone();
         let _ = format!("{:?}", ou);

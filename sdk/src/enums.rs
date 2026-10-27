@@ -32,6 +32,8 @@ pub enum OrderStatus {
     Filled,
     Cancelled,
     Rejected,
+    /// Stop parent after the child was spawned. Terminal, and a successful place.
+    Triggered,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -152,6 +154,7 @@ impl OrderStatus {
             3 => Self::Filled,
             4 => Self::Cancelled,
             5 => Self::Rejected,
+            6 => Self::Triggered,
             _ => Self::New,
         }
     }
@@ -163,6 +166,7 @@ impl OrderStatus {
             Self::Filled => 3,
             Self::Cancelled => 4,
             Self::Rejected => 5,
+            Self::Triggered => 6,
         }
     }
 }
@@ -252,6 +256,7 @@ pub(crate) fn request_type_to_proto(s: &str) -> i32 {
         "cancel_all" => 16,
         "close_all" => 17,
         "reverse" => 18,
+        "get_order" => 19,
         _ => 0,
     }
 }
@@ -278,6 +283,7 @@ pub(crate) fn response_message_type_to_proto(s: &str) -> i32 {
         "close_all_ack" => 14,
         "reverse_ack" => 15,
         "tpsl_ack" => 16,
+        "get_order" => 17,
         _ => 0,
     }
 }
@@ -329,6 +335,7 @@ mod tests {
             OrderStatus::Filled,
             OrderStatus::Cancelled,
             OrderStatus::Rejected,
+            OrderStatus::Triggered,
         ];
         for v in variants {
             assert_eq!(OrderStatus::from_proto(v.to_proto()), v);
@@ -386,6 +393,7 @@ mod tests {
         assert_eq!(request_type_to_proto("update_leverage"), 6);
         assert_eq!(request_type_to_proto("get_positions"), 14);
         assert_eq!(request_type_to_proto("get_account"), 15);
+        assert_eq!(request_type_to_proto("get_order"), 19);
         assert_eq!(request_type_to_proto("unknown"), 0);
     }
 
@@ -404,6 +412,7 @@ mod tests {
         assert_eq!(response_message_type_to_proto("close_all_ack"), 14);
         assert_eq!(response_message_type_to_proto("reverse_ack"), 15);
         assert_eq!(response_message_type_to_proto("tpsl_ack"), 16);
+        assert_eq!(response_message_type_to_proto("get_order"), 17);
         assert_eq!(response_message_type_to_proto("unknown"), 0);
     }
 

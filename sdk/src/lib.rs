@@ -3,7 +3,7 @@
 //! Protocol source of truth: **gdx-edge** + **gdx-sequencer** (HPKE Base,
 //! `TradingWsBinaryFrame`, REST one-shot HPKE).
 
-mod access_token;
+mod backoff;
 mod client;
 mod config;
 mod decimals;
@@ -16,6 +16,7 @@ mod instruments;
 mod order_error_catalog;
 mod order_error_code;
 mod order_error_reasons;
+mod order_recovery;
 mod proto_bridge;
 mod rest_client;
 mod rest_transport;
@@ -46,9 +47,10 @@ pub mod pb {
 #[doc(hidden)]
 pub mod testing {
     pub use crate::hpke::{
-        info_for_conn, nonce_from_u64, open_session, SealedSession, StaticKeyPair, WIRE_VERSION,
+        info_for_conn, info_for_rest_request, nonce_from_u64, open_session, SealedSession,
+        StaticKeyPair, WIRE_VERSION,
     };
-    pub use crate::rest_transport::RestTransport;
+    pub use crate::rest_transport::{sign_request, RestSigner, RestTransport};
     pub use crate::session::CryptoSession;
 
     pub mod proto_bridge {
@@ -61,7 +63,7 @@ pub mod testing {
 
 pub use client::GodarkClient;
 pub use config::{
-    resolve_passphrase, Environment, GodarkConfig, GodarkConfigBuilder, TransportConfig,
+    resolve_private_key, Environment, GodarkConfig, GodarkConfigBuilder, TransportConfig,
 };
 pub use decimals::{normalize_decimal, InstrumentDecimals};
 pub use enums::{
@@ -71,12 +73,12 @@ pub use error::GodarkError;
 pub use order_error_code::{find as find_order_error, OrderErrorEntry, ORDER_ERROR_CODES};
 pub use rest_client::{GodarkRestClient, GodarkRestClientBuilder};
 pub use types::{
-    AccountId, AccountMarginSummary, AccountMarginUpdate, BalanceUpdate, BatchCancelAck,
-    BatchCancelLegResult, BatchModifyAck, BatchModifyLegInput, BatchModifyLegResult, Confirmation,
-    CountAck, FundingRateUpdate, LeverageSetting, LeverageSettings, MassQuoteAck,
-    MassQuoteLegInput, MassQuoteLegResult, MeProfile, OpenOrderRow, OpenOrdersSnapshot, OrderAck,
-    OrderUpdate, PlaceOrderOptions, PositionRow, PositionsSnapshot, PositionsSnapshotSource,
-    ReconnectEvent, SystemHealthUpdate, TpslAck,
+    AccountId, AccountMarginSummary, AccountMarginUpdate, AccountSummary, AccountSummaryUpdate,
+    BalanceUpdate, BatchCancelAck, BatchCancelLegResult, BatchModifyAck, BatchModifyLegInput,
+    BatchModifyLegResult, Confirmation, CountAck, FundingRateUpdate, LeverageSetting,
+    LeverageSettings, MassQuoteAck, MassQuoteLegInput, MassQuoteLegResult, MeProfile, OpenOrderRow,
+    OpenOrdersSnapshot, OrderAck, OrderRow, OrderUpdate, PlaceOrderOptions, PositionRow,
+    PositionsSnapshot, PositionsSnapshotSource, ReconnectEvent, SystemHealthUpdate, TpslAck,
 };
 pub use ws_admit_error_code::{
     find as find_ws_admit_error, WsAdmitErrorEntry, WS_ADMIT_ERROR_CODES,

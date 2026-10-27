@@ -201,7 +201,7 @@ pub mod sequencer_to_edge_frame {
         #[prost(message, tag = "8")]
         Positions(super::super::super::sequencer::v1::PositionsSnapshot),
         #[prost(message, tag = "9")]
-        AccountMargin(super::super::super::sequencer::v1::AccountMarginUpdate),
+        AccountSummary(super::super::super::sequencer::v1::AccountSummaryUpdate),
         #[prost(message, tag = "10")]
         MassQuoteAck(super::super::super::sequencer::v1::MassQuoteAck),
         #[prost(message, tag = "11")]

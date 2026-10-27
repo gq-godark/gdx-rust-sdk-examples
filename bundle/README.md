@@ -37,8 +37,8 @@ only** (for example `"0.001"`) — not `f64` / `f32` / integers.
 Copy `.env.example` to `.env` and set:
 
 - `GODARK_API_KEY_ID`
-- `GODARK_API_SECRET`
-- `GODARK_PASSPHRASE`
+- `GODARK_PRIVATE_KEY`
+- `GODARK_PRIVATE_KEY`
 
 ```bash
 cp .env.example .env
@@ -93,15 +93,17 @@ dotenvy = "0.15"
 ## Participant flow
 
 Environment names only (values stay in `.env`): `GODARK_API_KEY_ID`,
-`GODARK_API_SECRET`, `GODARK_PASSPHRASE`. Optional: `GODARK_EDGE_URL`,
+`GODARK_PRIVATE_KEY`, `GODARK_PRIVATE_KEY`. Optional: `GODARK_EDGE_URL`,
 `GODARK_REST_URL`, `GDX_HPKE_STATIC_PUBLIC_KEY`, `GODARK_ACCOUNT`.
 
-1. **REST auth.** `GodarkRestClient::connect` posts
-   `POST /api/v1/auth/token` (`client_credentials`) and keeps the
-   `access_token`.
-2. **WebSocket login.** `GodarkClient::connect` mints that same REST access
-   token and sends it as the `/ws/v1` `login` frame. Do not send
-   `key_id:secret:passphrase` on the socket.
+1. **REST auth.** Each protected request is Ed25519 signed
+   (`API-Key`, `API-Timestamp`, and `API-Signature`).
+   There is no `POST /api/v1/auth/token`. Set `GODARK_ACCOUNT`
+   (local stack `4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`).
+   `GET /api/v1/time`, `/instruments`, and `/rate-limits` stay unsigned.
+2. **WebSocket login.** `GodarkClient::connect` signs
+   `{timestamp}GET/ws/v1` with Ed25519 and sends `api_key`,
+   timestamp, and signature. It does not mint or use a REST access token.
 3. **Subscribe.** Channels on `/ws/v1` are `orders`, `positions`, `volume`,
    `open_interest`, and `funding_rate`. There is no `trades` or L2 channel.
    Take `take_open_orders_snapshot_receiver()` before `connect`; an
@@ -110,10 +112,7 @@ Environment names only (values stay in `.env`): `GODARK_API_KEY_ID`,
    (`"0.001"`, a post-only limit at least 500 away from the live mark).
    `slippage_bps` applies only to `MARKET` and `STOP_MARKET`. A peg
    (`peg_offset_bps`) is not post-only unless you set `post_only: true`.
-5. **Client order id.** Set `PlaceOrderOptions.client_order_id` on a
-   WebSocket place. The SDK registers it only after that place succeeds, and
-   caches the mapping only after `_register_coid` returns HTTP 200. A REST
-   place does not register the id.
+5. **Client order id.** Set `PlaceOrderOptions.client_order_id` on the encrypted place. The sequencer owns the live mapping. There is no `_register_coid`. If the place outcome is unknown, query by that id before retrying, then cancel the venue order id.
 6. **Read a position.** `get_positions()` (REST) or the `positions` channel
    (`take_positions_snapshot_receiver`).
 7. **Cancel.** `cancel_order(&order_id, symbol)`.
@@ -127,8 +126,7 @@ async fn main() -> Result<(), GodarkError> {
 
     let config = GodarkClient::builder()
         .api_key_id(std::env::var("GODARK_API_KEY_ID").expect("GODARK_API_KEY_ID"))
-        .api_secret(std::env::var("GODARK_API_SECRET").expect("GODARK_API_SECRET"))
-        .passphrase(std::env::var("GODARK_PASSPHRASE").expect("GODARK_PASSPHRASE"))
+        .private_key(std::env::var("GODARK_PRIVATE_KEY").expect("GODARK_PRIVATE_KEY"))
         .build()?;
 
     let mut client = GodarkClient::new(config);

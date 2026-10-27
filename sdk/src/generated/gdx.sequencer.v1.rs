@@ -183,8 +183,8 @@ pub struct GetPositionsRequest {
     #[prost(bytes = "vec", tag = "2")]
     pub correlation_id: ::prost::alloc::vec::Vec<u8>,
 }
-/// Synchronous account-margin snapshot (no MPC). Reply is an inner
-/// `AccountMarginUpdate` on the encrypted RPC body.
+/// Synchronous account summary snapshot (no MPC). Reply is an inner
+/// `AccountSummaryUpdate` on the encrypted RPC body.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct GetAccountRequest {
     #[prost(bytes = "vec", tag = "1")]
@@ -193,21 +193,110 @@ pub struct GetAccountRequest {
     pub correlation_id: ::prost::alloc::vec::Vec<u8>,
 }
 /// Control-plane get-by-id. No MPC. Same hop as GetAccount.
+///
+/// Exactly one of `order_id` and `client_order_id`. Both set, or neither,
+/// is invalid. `client_order_id` is 1–64 characters, charset
+/// `\[A-Za-z0-9_-\]`, and a present-but-blank (whitespace) value is rejected
+/// as invalid attributes — it is not treated as absent. The sequencer keeps
+/// the mapping for 24 h after the order is terminal. A duplicate place with
+/// the same (account, client_order_id) returns the original order and does
+/// not create a second order. After a rejection the id is free: Get Order
+/// reads the rejection until a new place reuses the id or 24 h pass.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct GetOrderRequest {
     #[prost(bytes = "vec", tag = "1")]
     pub account: ::prost::alloc::vec::Vec<u8>,
+    /// Venue order id. Zero when `client_order_id` selects the order.
     #[prost(uint64, tag = "2")]
     pub order_id: u64,
     #[prost(bytes = "vec", tag = "3")]
     pub correlation_id: ::prost::alloc::vec::Vec<u8>,
+    /// Bot client id from place. Exactly one of `order_id` and this field.
+    #[prost(string, optional, tag = "4")]
+    pub client_order_id: ::core::option::Option<::prost::alloc::string::String>,
 }
-/// v1: present only when the caller owns a working / parked ticket.
-/// Same miss as cancel: UnknownOrder → OrderNotFound. No OpenOrderRow.
+/// Private order for the authenticated owner. Working, parked, and retained
+/// terminal orders share this row. Field numbers 1–24 match `OpenOrderRow`.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct OrderRow {
+    /// Venue order id. Zero only for an admission reject read by client id:
+    /// no order was created, status is REJECTED, and the row carries the
+    /// request's details and `reject_reason_code`.
+    #[prost(uint64, tag = "1")]
+    pub order_id: u64,
+    #[prost(uint64, tag = "2")]
+    pub symbol_id: u64,
+    #[prost(enumeration = "super::super::common::v1::Side", tag = "3")]
+    pub side: i32,
+    #[prost(enumeration = "super::super::common::v1::OrderType", tag = "4")]
+    pub order_type: i32,
+    #[prost(string, tag = "5")]
+    pub price: ::prost::alloc::string::String,
+    #[prost(string, tag = "6")]
+    pub quantity: ::prost::alloc::string::String,
+    #[prost(string, tag = "7")]
+    pub filled_qty: ::prost::alloc::string::String,
+    #[prost(string, tag = "8")]
+    pub remaining_qty: ::prost::alloc::string::String,
+    #[prost(enumeration = "super::super::common::v1::OrderStatus", tag = "9")]
+    pub order_status: i32,
+    #[prost(enumeration = "super::super::common::v1::TimeInForce", tag = "10")]
+    pub time_in_force: i32,
+    #[prost(uint32, tag = "11")]
+    pub leverage: u32,
+    #[prost(uint64, tag = "12")]
+    pub timestamp: u64,
+    #[prost(bytes = "vec", tag = "13")]
+    pub correlation_id: ::prost::alloc::vec::Vec<u8>,
+    #[prost(uint64, optional, tag = "14")]
+    pub expiry_time: ::core::option::Option<u64>,
+    #[prost(bool, tag = "15")]
+    pub reduce_only: bool,
+    #[prost(bool, tag = "16")]
+    pub post_only: bool,
+    #[prost(string, optional, tag = "17")]
+    pub take_profit: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "18")]
+    pub stop_loss: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(enumeration = "super::super::common::v1::TpslStatus", optional, tag = "20")]
+    pub tpsl_status: ::core::option::Option<i32>,
+    #[prost(enumeration = "super::super::common::v1::CloseReason", optional, tag = "21")]
+    pub close_reason: ::core::option::Option<i32>,
+    #[prost(sint32, optional, tag = "23")]
+    pub peg_offset_bps: ::core::option::Option<i32>,
+    #[prost(string, optional, tag = "24")]
+    pub trigger_price: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "25")]
+    pub avg_fill_price: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(
+        enumeration = "super::super::common::v1::CancelReason",
+        optional,
+        tag = "26"
+    )]
+    pub cancel_reason: ::core::option::Option<i32>,
+    #[prost(uint32, optional, tag = "27")]
+    pub reject_reason_code: ::core::option::Option<u32>,
+    #[prost(string, optional, tag = "28")]
+    pub realized_pnl: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "29")]
+    pub trading_fee: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(uint64, optional, tag = "30")]
+    pub terminal_timestamp: ::core::option::Option<u64>,
+    /// Bot client id echoed from place, when the order had one.
+    #[prost(string, optional, tag = "31")]
+    pub client_order_id: ::core::option::Option<::prost::alloc::string::String>,
+    /// Set on a TRIGGERED stop parent: venue id of the spawned child.
+    #[prost(uint64, optional, tag = "32")]
+    pub triggered_order_id: ::core::option::Option<u64>,
+}
+/// Present only when the caller owns the order. Unknown ids and other
+/// accounts are the same OrderNotFound; this reply is not sent for those.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct GetOrderReply {
     #[prost(bytes = "vec", tag = "1")]
     pub correlation_id: ::prost::alloc::vec::Vec<u8>,
+    #[prost(message, optional, tag = "2")]
+    pub order: ::core::option::Option<OrderRow>,
 }
 /// One row of the open-orders snapshot. Mirrors the key fields the UI needs
 /// to display and reconcile working orders after a refresh.
@@ -435,6 +524,12 @@ pub struct PlaceOrderInput {
     /// Exclusive with quantity. Sequencer: qty = notional / price, truncated.
     #[prost(string, optional, tag = "29")]
     pub quote_notional: ::core::option::Option<::prost::alloc::string::String>,
+    /// Bot-generated client id. Encrypted with the place body. 1–64 chars,
+    /// charset `\[A-Za-z0-9_-\]`. Present-but-blank is rejected. Held 24 h after
+    /// terminal. A second place with the same (account, id) returns the
+    /// original order. A rejected id may be placed again.
+    #[prost(string, optional, tag = "30")]
+    pub client_order_id: ::core::option::Option<::prost::alloc::string::String>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ModifyOrderInput {
@@ -584,32 +679,6 @@ pub struct DepositNotifyRequest {
     pub receipt_pubkey: ::prost::alloc::string::String,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
-pub struct PoolWithdrawRequest {
-    #[prost(bytes = "vec", tag = "1")]
-    pub owner: ::prost::alloc::vec::Vec<u8>,
-    #[prost(uint64, tag = "2")]
-    pub shares_to_burn: u64,
-    #[prost(bytes = "vec", tag = "3")]
-    pub idempotency_key: ::prost::alloc::vec::Vec<u8>,
-}
-/// Debit trading collateral and mint LP shares (sequencer-internal; no Solana tx).
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct PoolDepositRequest {
-    #[prost(bytes = "vec", tag = "1")]
-    pub owner: ::prost::alloc::vec::Vec<u8>,
-    #[prost(uint64, tag = "2")]
-    pub amount_usdt: u64,
-    #[prost(bytes = "vec", tag = "3")]
-    pub idempotency_key: ::prost::alloc::vec::Vec<u8>,
-}
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct LiquidityPoolStatusRequest {
-    #[prost(bytes = "vec", tag = "1")]
-    pub account: ::prost::alloc::vec::Vec<u8>,
-    #[prost(bytes = "vec", tag = "2")]
-    pub correlation_id: ::prost::alloc::vec::Vec<u8>,
-}
-#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct QueryBalanceRequest {
     #[prost(bytes = "vec", tag = "1")]
     pub account: ::prost::alloc::vec::Vec<u8>,
@@ -740,7 +809,7 @@ pub struct TpslUpdate {
 pub struct EdgeSequencerRequest {
     #[prost(
         oneof = "edge_sequencer_request::Inner",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 25, 26, 27, 28, 29"
+        tags = "1, 2, 3, 4, 5, 6, 7, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 26, 27, 28, 29, 32"
     )]
     pub inner: ::core::option::Option<edge_sequencer_request::Inner>,
 }
@@ -762,14 +831,8 @@ pub mod edge_sequencer_request {
         UnsubscribePositions(super::UnsubscribePositions),
         #[prost(message, tag = "7")]
         BalanceChange(super::BalanceChangeMessage),
-        #[prost(message, tag = "8")]
-        PoolWithdraw(super::PoolWithdrawRequest),
-        #[prost(message, tag = "9")]
-        LiquidityPoolStatus(super::LiquidityPoolStatusRequest),
         #[prost(message, tag = "10")]
         QueryBalance(super::QueryBalanceRequest),
-        #[prost(message, tag = "11")]
-        PoolDeposit(super::PoolDepositRequest),
         #[prost(message, tag = "12")]
         UpdateLeverage(super::UpdateLeverageRequest),
         #[prost(message, tag = "13")]
@@ -792,10 +855,6 @@ pub mod edge_sequencer_request {
         GetPositions(super::GetPositionsRequest),
         #[prost(message, tag = "22")]
         GetAccount(super::GetAccountRequest),
-        #[prost(message, tag = "24")]
-        ListMarket(super::ListMarketRequest),
-        #[prost(message, tag = "25")]
-        SetInstrumentStatus(super::SetInstrumentStatusRequest),
         #[prost(message, tag = "26")]
         CancelAll(super::CancelAllInput),
         #[prost(message, tag = "27")]
@@ -804,39 +863,25 @@ pub mod edge_sequencer_request {
         Reverse(super::ReverseInput),
         #[prost(message, tag = "29")]
         GetOrder(super::GetOrderRequest),
+        #[prost(message, tag = "32")]
+        Admin(super::SignedAdmin),
     }
 }
+/// An admin action: exact JSON payload bytes and ed25519 signatures over
+/// sha256("gdx-admin/v1" || payload). The sequencer verifies, then parses.
 #[derive(Clone, PartialEq, ::prost::Message)]
-pub struct ListMarketRequest {
-    #[prost(string, tag = "1")]
-    pub symbol: ::prost::alloc::string::String,
-    #[prost(string, tag = "2")]
-    pub base: ::prost::alloc::string::String,
-    #[prost(string, tag = "3")]
-    pub quote: ::prost::alloc::string::String,
-    #[prost(string, tag = "4")]
-    pub pyth_feed_id: ::prost::alloc::string::String,
-    #[prost(uint32, tag = "5")]
-    pub pyth_lazer_id: u32,
-    #[prost(uint32, tag = "6")]
-    pub max_leverage: u32,
-    #[prost(uint32, tag = "7")]
-    pub price_decimals: u32,
-    #[prost(uint32, tag = "8")]
-    pub quantity_decimals: u32,
-    #[prost(uint64, tag = "9")]
-    pub tick_size_units: u64,
-    #[prost(uint64, tag = "10")]
-    pub lot_size_units: u64,
-    #[prost(uint64, tag = "11")]
-    pub max_order_size_units: u64,
+pub struct SignedAdmin {
+    #[prost(bytes = "vec", tag = "1")]
+    pub payload: ::prost::alloc::vec::Vec<u8>,
+    #[prost(message, repeated, tag = "2")]
+    pub signatures: ::prost::alloc::vec::Vec<AdminSignature>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
-pub struct SetInstrumentStatusRequest {
-    #[prost(uint64, tag = "1")]
-    pub symbol_id: u64,
-    #[prost(string, tag = "2")]
-    pub status: ::prost::alloc::string::String,
+pub struct AdminSignature {
+    #[prost(bytes = "vec", tag = "1")]
+    pub key: ::prost::alloc::vec::Vec<u8>,
+    #[prost(bytes = "vec", tag = "2")]
+    pub signature: ::prost::alloc::vec::Vec<u8>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct InstrumentRow {
@@ -926,13 +971,11 @@ pub struct AckMessage {
     pub order_id: u64,
     #[prost(bytes = "vec", tag = "3")]
     pub correlation_id: ::prost::alloc::vec::Vec<u8>,
-    #[prost(message, optional, tag = "4")]
-    pub pool_ack: ::core::option::Option<PoolAck>,
     #[prost(string, optional, tag = "5")]
     pub reject_text: ::core::option::Option<::prost::alloc::string::String>,
     #[prost(message, optional, tag = "6")]
     pub ack_outcome: ::core::option::Option<AckOutcomeWire>,
-    /// REST product code (5xxx / 6101+ / 8xxx) for pool / settings failures.
+    /// REST product code (5xxx / 6101+) for settings failures.
     #[prost(uint32, optional, tag = "7")]
     pub rest_error_code: ::core::option::Option<u32>,
 }
@@ -1065,70 +1108,6 @@ pub struct BatchModifyAck {
     #[prost(string, optional, tag = "6")]
     pub reject_text: ::core::option::Option<::prost::alloc::string::String>,
 }
-/// Phase 5 — liquidity pool command results (edge ↔ sequencer QUIC).
-#[derive(Clone, Copy, PartialEq, ::prost::Message)]
-pub struct PoolAck {
-    #[prost(oneof = "pool_ack::Kind", tags = "1, 2, 3")]
-    pub kind: ::core::option::Option<pool_ack::Kind>,
-}
-/// Nested message and enum types in `PoolAck`.
-pub mod pool_ack {
-    #[derive(Clone, Copy, PartialEq, ::prost::Oneof)]
-    pub enum Kind {
-        #[prost(message, tag = "1")]
-        Deposit(super::PoolDepositAck),
-        #[prost(message, tag = "2")]
-        Withdraw(super::PoolWithdrawAck),
-        #[prost(message, tag = "3")]
-        Status(super::LiquidityPoolStatusAck),
-    }
-}
-#[derive(Clone, Copy, PartialEq, ::prost::Message)]
-pub struct PoolDepositAck {
-    #[prost(uint64, tag = "1")]
-    pub shares_minted: u64,
-    #[prost(uint64, tag = "2")]
-    pub nav: u64,
-    #[prost(uint64, tag = "3")]
-    pub share_price: u64,
-}
-#[derive(Clone, Copy, PartialEq, ::prost::Message)]
-pub struct PoolWithdrawAck {
-    #[prost(uint64, tag = "1")]
-    pub usdt_owed: u64,
-    #[prost(uint64, tag = "2")]
-    pub nav: u64,
-    #[prost(uint64, tag = "3")]
-    pub shares_burned: u64,
-    #[prost(uint64, tag = "4")]
-    pub shares_remaining: u64,
-    #[prost(bool, tag = "5")]
-    pub partial: bool,
-}
-#[derive(Clone, Copy, PartialEq, ::prost::Message)]
-pub struct LiquidityPoolStatusAck {
-    #[prost(uint64, tag = "1")]
-    pub total_shares: u64,
-    #[prost(uint64, tag = "2")]
-    pub nav: u64,
-    #[prost(uint64, tag = "3")]
-    pub share_price: u64,
-    #[prost(bool, tag = "4")]
-    pub pool_paused: bool,
-    #[prost(message, optional, tag = "5")]
-    pub user: ::core::option::Option<LiquidityPoolUserStatus>,
-}
-#[derive(Clone, Copy, PartialEq, ::prost::Message)]
-pub struct LiquidityPoolUserStatus {
-    #[prost(uint64, tag = "1")]
-    pub shares: u64,
-    #[prost(uint64, tag = "2")]
-    pub deposit_base_usdt: u64,
-    #[prost(uint64, tag = "3")]
-    pub share_value: u64,
-    #[prost(uint64, tag = "4")]
-    pub cooldown_remaining_seconds: u64,
-}
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct OrderUpdateMessage {
     #[prost(uint64, tag = "1")]
@@ -1203,6 +1182,9 @@ pub struct OrderUpdateMessage {
     /// Close attribution on a terminal fill. Mirrors OrderHistoryRow.close_reason.
     #[prost(enumeration = "super::super::common::v1::CloseReason", optional, tag = "30")]
     pub close_reason: ::core::option::Option<i32>,
+    /// Set when a stop parent becomes TRIGGERED: venue id of the child.
+    #[prost(uint64, optional, tag = "31")]
+    pub triggered_order_id: ::core::option::Option<u64>,
 }
 /// One position inside a `PositionsSnapshot` batch. All decimal fields
 /// are rendered at the sequencer's configured `decimal_places`; PnL /
@@ -1287,65 +1269,68 @@ pub struct PositionRow {
     #[prost(uint64, optional, tag = "22")]
     pub tpsl_parent_order_id: ::core::option::Option<u64>,
 }
-/// Authoritative account-level margin summary, mirroring the sequencer's
-/// `RiskEngine` view. All amounts are decimal strings at `decimal_places`
-/// (same convention as `PositionRow.margin`).
-/// `cross_available` is tradeable. Isolated admit / withdraw =
-/// min(free_collateral, cross_available).
+/// Account totals, as the sequencer's risk engine computes them. The fields
+/// are the same in every margin mode: a new mode changes how they are
+/// computed, not the message. Decimal strings, 8dp collateral.
 #[derive(Clone, PartialEq, ::prost::Message)]
-pub struct AccountMarginSummary {
-    /// Risk-engine collateral balance (internal USDT) backing this account.
+pub struct AccountSummary {
+    /// Ledger cash, no unrealized PnL.
     #[prost(string, tag = "1")]
-    pub total_collateral: ::prost::alloc::string::String,
-    /// Sum of isolated silos + cross IM across open positions.
+    pub cash_balance: ::prost::alloc::string::String,
+    /// Sum of mark unrealized PnL across open positions (signed).
     #[prost(string, tag = "2")]
-    pub position_margin: ::prost::alloc::string::String,
-    /// Sum of margin reserved by the user's resting (unfilled) orders.
-    #[prost(string, tag = "3")]
-    pub reserved_order_margin: ::prost::alloc::string::String,
-    /// Committed cash residual (no uPnL). Matches RiskEngine::free_collateral.
-    #[prost(string, tag = "4")]
-    pub free_collateral: ::prost::alloc::string::String,
-    /// Account value: total_collateral + sum unrealized PnL (signed, 8dp collateral).
-    #[prost(string, tag = "5")]
-    pub account_equity: ::prost::alloc::string::String,
-    /// Sum of mark unrealized PnL across open positions (signed, 8dp collateral).
-    #[prost(string, tag = "6")]
     pub unrealized_pnl: ::prost::alloc::string::String,
-    /// Tradeable buying power: leftover cash + cross uPnL, floored at 0.
+    /// cash_balance plus unrealized PnL, each isolated loss capped at its
+    /// silo (signed).
+    #[prost(string, tag = "3")]
+    pub equity: ::prost::alloc::string::String,
+    /// Cash locked by open positions.
+    #[prost(string, tag = "4")]
+    pub position_margin: ::prost::alloc::string::String,
+    /// Margin locked by resting orders: IM plus open loss at mark.
+    #[prost(string, tag = "5")]
+    pub order_margin: ::prost::alloc::string::String,
+    /// position_margin + order_margin.
+    #[prost(string, tag = "6")]
+    pub initial_margin: ::prost::alloc::string::String,
+    /// Sum of position maintenance at mark, close-out taker fee included.
     #[prost(string, tag = "7")]
-    pub cross_available: ::prost::alloc::string::String,
-    /// Lifetime FIFO realized PnL (signed, 2× price decimal places).
-    /// New tag: do not reuse compacted 1–7.
+    pub maintenance_margin: ::prost::alloc::string::String,
+    /// Buying power for a new open.
     #[prost(string, tag = "8")]
-    pub realized_pnl: ::prost::alloc::string::String,
-    /// Isolated cash locks (no UPL).
+    pub available: ::prost::alloc::string::String,
+    /// Cash a withdrawal can take.
     #[prost(string, tag = "9")]
-    pub isolated_margin: ::prost::alloc::string::String,
-    /// Isolated cash + isolated UPL, floored per position.
+    pub withdrawable: ::prost::alloc::string::String,
+    /// Payouts debited on L2 and not yet paid on L1. The account's value is
+    /// equity + pending_withdrawals.
     #[prost(string, tag = "10")]
-    pub isolated_equity: ::prost::alloc::string::String,
-    /// Cross position IM (no order holds).
+    pub pending_withdrawals: ::prost::alloc::string::String,
+    /// Lifetime realized PnL against average entry: fills, ADL and
+    /// liquidations (signed).
     #[prost(string, tag = "11")]
-    pub cross_im: ::prost::alloc::string::String,
+    pub realized_pnl: ::prost::alloc::string::String,
 }
-/// Dedicated account-margin push (encrypted, per user). Emitted on the initial
+/// Account summary push (encrypted, per user). Emitted on the initial
 /// positions subscribe and whenever the user's collateral, positions, or
 /// resting-order holds change (the sequencer diffs the summary and pushes only
-/// on change). This is the authoritative source for the UI's "available margin"
-/// — see `AccountMarginSummary`.
+/// on change).
 #[derive(Clone, PartialEq, ::prost::Message)]
-pub struct AccountMarginUpdate {
+pub struct AccountSummaryUpdate {
     #[prost(bytes = "vec", tag = "1")]
     pub account: ::prost::alloc::vec::Vec<u8>,
     /// Sequencer wall-clock timestamp when the summary was computed, ns.
     #[prost(uint64, tag = "2")]
     pub server_timestamp: u64,
     #[prost(message, optional, tag = "3")]
-    pub summary: ::core::option::Option<AccountMarginSummary>,
+    pub summary: ::core::option::Option<AccountSummary>,
     /// Echoed on GetAccount RPC replies; absent on unsolicited pushes.
     #[prost(bytes = "vec", optional, tag = "4")]
     pub correlation_id: ::core::option::Option<::prost::alloc::vec::Vec<u8>>,
+    /// L2 transactions applied when the summary was computed. Equal values on an
+    /// account update and a positions snapshot mean the same state.
+    #[prost(uint64, tag = "5")]
+    pub as_of_tx: u64,
 }
 /// Per-symbol leverage (1 = 1x).
 #[derive(Clone, Copy, PartialEq, ::prost::Message)]
@@ -1397,6 +1382,10 @@ pub struct PositionsSnapshot {
     /// absent on periodic / event-driven refreshes.
     #[prost(bytes = "vec", optional, tag = "5")]
     pub correlation_id: ::core::option::Option<::prost::alloc::vec::Vec<u8>>,
+    /// L2 transactions applied when the batch was assembled (see
+    /// AccountSummaryUpdate.as_of_tx).
+    #[prost(uint64, tag = "6")]
+    pub as_of_tx: u64,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct FundingRateUpdateMessage {
@@ -1543,9 +1532,9 @@ pub mod sequencer_to_edge_message {
         /// Atomic balance + positions envelope.
         #[prost(message, tag = "7")]
         BalanceAndPosition(super::BalanceAndPosition),
-        /// Dedicated account-margin push (collateral / used / reserved / free).
+        /// Account summary push (see AccountSummary).
         #[prost(message, tag = "8")]
-        AccountMarginUpdate(super::AccountMarginUpdate),
+        AccountSummaryUpdate(super::AccountSummaryUpdate),
         /// Per-user hourly funding payment for the "Funding History" tab.
         #[prost(message, tag = "9")]
         FundingPayment(super::FundingPaymentMessage),

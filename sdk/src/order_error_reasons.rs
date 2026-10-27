@@ -72,6 +72,10 @@ pub const ORDER_ERROR_REASONS: &[(&str, &str)] = &[
     ),
     ("ORACLE_UNAVAILABLE", "oracle price unavailable"),
     ("REVERSE_NO_POSITION", "no position to reverse"),
+    (
+        "PRICE_BEYOND_BANKRUPTCY",
+        "order would trade the isolated position past its bankruptcy price",
+    ),
     ("SESSION_EXPIRED", "E2E session expired or not established"),
     (
         "E2E_DECRYPTION_FAILED",

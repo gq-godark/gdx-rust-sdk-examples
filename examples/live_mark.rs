@@ -15,7 +15,7 @@ use godark::{
 pub const SYMBOL: &str = "BTC-USDC-PERP";
 pub const BTC_SYMBOL_ID: u64 = 1;
 /// Sample size cap: at most 0.001, at most 4 decimal places.
-pub const QTY: &str = "0.001";
+pub const QTY: &str = "0.01";
 const OFFSET: u64 = 500;
 
 #[derive(Debug, Clone, Copy)]
@@ -67,24 +67,27 @@ pub fn rest_from_env() -> Result<GodarkRestClient, GodarkError> {
     ]) {
         builder = builder.rest_base_url(url);
     }
+    let rest_hint = crate::dotenv::env_first(&[
+        "GODARK_REST_URL",
+        "GDX_REST_URL",
+        "GODARK_EDGE_URL",
+        "GDX_EDGE_URL",
+    ]);
+    let local = rest_hint.as_deref().is_some_and(|url| {
+        let url = url.to_ascii_lowercase();
+        url.contains("127.0.0.1") || url.contains("localhost")
+    });
     if let Some(account) = crate::dotenv::env_first(&["GODARK_ACCOUNT", "GDX_ACCOUNT"]) {
         builder = builder.account(account);
+    } else if local {
+        builder = builder.account("4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM");
     }
-    if let Some(legacy) = crate::dotenv::env_first(&["GODARK_API_KEY", "GDX_API_KEY"]) {
-        builder = builder.api_key(legacy);
-    } else {
-        let api_key_id = crate::dotenv::env_first(&["GODARK_API_KEY_ID", "GDX_API_KEY_ID"])
-            .ok_or_else(|| GodarkError::Config("Set GODARK_API_KEY_ID or GDX_API_KEY_ID".into()))?;
-        let api_secret = crate::dotenv::env_first(&["GODARK_API_SECRET", "GDX_API_SECRET"])
-            .ok_or_else(|| GodarkError::Config("Set GODARK_API_SECRET or GDX_API_SECRET".into()))?;
-        let passphrase = crate::dotenv::env_first(&["GODARK_PASSPHRASE", "GDX_PASSPHRASE"])
-            .ok_or_else(|| GodarkError::Config("Set GODARK_PASSPHRASE or GDX_PASSPHRASE".into()))?;
-        builder = builder
-            .api_key_id(api_key_id)
-            .api_secret(api_secret)
-            .passphrase(passphrase);
-    }
-    builder.build()
+    // REST signs every request with the API key's Ed25519 private key.
+    let (api_key_id, private_key) = crate::dotenv::api_key_credentials()?;
+    builder
+        .api_key_id(api_key_id)
+        .private_key(private_key)
+        .build()
 }
 
 pub async fn connect_rest() -> Result<GodarkRestClient, GodarkError> {
@@ -93,9 +96,11 @@ pub async fn connect_rest() -> Result<GodarkRestClient, GodarkError> {
     Ok(client)
 }
 
-/// Mint a new access token on an existing client. Does not revoke the old one.
+/// Re-run `connect` (instrument refresh). There is no access token to mint.
 pub async fn refresh_rest(rest: &mut GodarkRestClient) -> Result<(), String> {
-    rest.connect().await.map_err(|e| format!("refresh auth: {e}"))
+    rest.connect()
+        .await
+        .map_err(|e| format!("refresh auth: {e}"))
 }
 
 /// Cancel resting BTC orders at the sample size from a previous failed run.
@@ -125,7 +130,10 @@ pub async fn cancel_sample_leftovers(rest: &mut GodarkRestClient) -> Result<(), 
 }
 
 fn same_qty(raw: &str, target: &str) -> bool {
-    match (parse_pos(raw.trim().trim_start_matches(['+', '-'])), parse_pos(target)) {
+    match (
+        parse_pos(raw.trim().trim_start_matches(['+', '-'])),
+        parse_pos(target),
+    ) {
         (Some(a), Some(b)) => scale_up(a.0, a.1, a.1.max(b.1)) == scale_up(b.0, b.1, a.1.max(b.1)),
         _ => false,
     }
@@ -137,13 +145,18 @@ pub async fn resolve_mark(
     rest: &GodarkRestClient,
     snapshot_marks: &[String],
 ) -> Result<Mark, String> {
-    if let Some(raw) = crate::dotenv::env_first(&["GODARK_E2E_PRICE", "GDX_E2E_PRICE", "GDX_LIVE_PRICE"]) {
+    if let Some(raw) =
+        crate::dotenv::env_first(&["GODARK_E2E_PRICE", "GDX_E2E_PRICE", "GDX_LIVE_PRICE"])
+    {
         return mark_from_decimal(&raw)
             .ok_or_else(|| "price env is not a positive decimal mark".into());
     }
     for raw in snapshot_marks {
         if let Some(mark) = mark_from_decimal(raw) {
-            println!("mark from position snapshot: floor={} ceil={}", mark.floor, mark.ceil);
+            println!(
+                "mark from position snapshot: floor={} ceil={}",
+                mark.floor, mark.ceil
+            );
             return Ok(mark);
         }
     }
@@ -344,10 +357,7 @@ pub fn mark_from_open_interest(v: &serde_json::Value) -> Option<Mark> {
             .get("symbol_id")
             .or_else(|| row.get("symbolId"))
             .and_then(|x| x.as_u64());
-        let symbol = row
-            .get("symbol")
-            .and_then(|x| x.as_str())
-            .unwrap_or("");
+        let symbol = row.get("symbol").and_then(|x| x.as_str()).unwrap_or("");
         if sid != Some(BTC_SYMBOL_ID) && symbol != SYMBOL {
             continue;
         }

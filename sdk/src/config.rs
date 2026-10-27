@@ -82,7 +82,7 @@ impl Environment {
 }
 
 /// Tunable WebSocket transport (TLS verify, headers, timeouts).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TransportConfig {
     /// When `true`, accept invalid TLS certificates (dev only; not for production).
     pub tls_skip_verify: bool,
@@ -114,20 +114,21 @@ impl Default for TransportConfig {
 ///
 /// Construct via [`GodarkConfigBuilder`]. New fields are `pub(crate)` so
 /// external struct-literal construction is not required to keep pace.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct GodarkConfig {
     /// Legacy opaque WebSocket login token (`api_key`). Empty when using
-    /// `api_key_id` + `api_secret` + passphrase (those mint a REST access token
-    /// at connect time instead of putting the secret on the socket).
+    /// `api_key_id` + `private_key` (those Ed25519-sign `GET /ws/v1`; the
+    /// private key never goes on the socket).
     pub auth_token: String,
     pub base_url: String,
     pub auto_reconnect: bool,
     pub symbol_map: HashMap<String, u64>,
     pub transport: TransportConfig,
-    /// Pre-configured account. When the edge auth response does not include
-    /// `account`, the SDK falls back to this value.  Resolved from
-    /// `.account()` builder call or `GODARK_ACCOUNT` / `GDX_ACCOUNT`.
+    /// Pre-configured account. The edge binds the account to the API key and
+    /// does not return it on REST. Resolved from `.account()` or
+    /// `GODARK_ACCOUNT` / `GDX_ACCOUNT`. WebSocket login still prefers the
+    /// account in the login reply, then this value.
     pub account: Option<AccountId>,
     /// Pinned sequencer HPKE static X25519 public key (64 hex).
     /// From `.hpke_static_public_key_hex()`, `GDX_HPKE_STATIC_PUBLIC_KEY`, or Environment preset.
@@ -140,12 +141,82 @@ pub struct GodarkConfig {
     pub(crate) place_order_terminal_timeout: Duration,
     /// When true, caller supplied custom symbols via builder; skip edge fetch.
     pub(crate) explicit_symbol_map: bool,
-    /// Client-credentials triple for minting `POST /api/v1/auth/token`.
+    /// API key id plus PKCS#8 PEM private key. WebSocket login signs
+    /// `GET /ws/v1`. REST signs each protected request.
     pub(crate) api_key_id: Option<String>,
-    pub(crate) api_secret: Option<String>,
-    pub(crate) passphrase: Option<String>,
+    pub(crate) private_key: Option<String>,
     /// Per-`symbol_id` price/quantity decimal scales (from instruments).
     pub(crate) instrument_decimals: HashMap<u64, InstrumentDecimals>,
+}
+
+/// `Debug` placeholder for a secret: shows whether it is set, never its value.
+pub(crate) fn redact(secret: &Option<String>) -> Option<&'static str> {
+    secret.as_ref().map(|_| "<redacted>")
+}
+
+impl std::fmt::Debug for TransportConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Header values can carry credentials; show names only.
+        let mut header_names: Vec<&str> = self.extra_headers.keys().map(String::as_str).collect();
+        header_names.sort_unstable();
+        f.debug_struct("TransportConfig")
+            .field("tls_skip_verify", &self.tls_skip_verify)
+            .field("extra_headers", &header_names)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("command_timeout", &self.command_timeout)
+            .field("stale_timeout", &self.stale_timeout)
+            .field("heartbeat_interval", &self.heartbeat_interval)
+            .field("missed_heartbeat_limit", &self.missed_heartbeat_limit)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for GodarkConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let auth_token = (!self.auth_token.is_empty()).then_some("<redacted>");
+        f.debug_struct("GodarkConfig")
+            .field("auth_token", &auth_token)
+            .field("base_url", &self.base_url)
+            .field("auto_reconnect", &self.auto_reconnect)
+            .field("symbol_map", &self.symbol_map)
+            .field("transport", &self.transport)
+            .field("account", &self.account)
+            .field(
+                "hpke_static_public_key_hex",
+                &self.hpke_static_public_key_hex,
+            )
+            .field(
+                "place_order_terminal_timeout",
+                &self.place_order_terminal_timeout,
+            )
+            .field("explicit_symbol_map", &self.explicit_symbol_map)
+            .field("api_key_id", &self.api_key_id)
+            .field("private_key", &redact(&self.private_key))
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for GodarkConfigBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GodarkConfigBuilder")
+            .field("api_key", &redact(&self.api_key))
+            .field("api_key_id", &self.api_key_id)
+            .field("private_key", &redact(&self.private_key))
+            .field("base_url", &self.base_url)
+            .field("environment", &self.environment)
+            .field("auto_reconnect", &self.auto_reconnect)
+            .field("transport", &self.transport)
+            .field("account_input", &self.account_input)
+            .field(
+                "hpke_static_public_key_hex",
+                &self.hpke_static_public_key_hex,
+            )
+            .field(
+                "place_order_terminal_timeout",
+                &self.place_order_terminal_timeout,
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 impl GodarkConfig {
@@ -160,8 +231,7 @@ impl GodarkConfig {
 pub struct GodarkConfigBuilder {
     api_key: Option<String>,
     api_key_id: Option<String>,
-    api_secret: Option<String>,
-    passphrase: Option<String>,
+    private_key: Option<String>,
     base_url: Option<String>,
     environment: Environment,
     auto_reconnect: bool,
@@ -181,8 +251,7 @@ impl GodarkConfigBuilder {
         Self {
             api_key: None,
             api_key_id: None,
-            api_secret: None,
-            passphrase: None,
+            private_key: None,
             base_url: None,
             environment: Environment::Testnet,
             auto_reconnect: true,
@@ -216,15 +285,10 @@ impl GodarkConfigBuilder {
         self
     }
 
-    pub fn api_secret(mut self, secret: impl Into<String>) -> Self {
-        self.api_secret = Some(secret.into());
-        self
-    }
-
-    /// User-chosen API key passphrase (required with key pair; also reads
-    /// `GODARK_PASSPHRASE` / `GDX_PASSPHRASE`).
-    pub fn passphrase(mut self, pp: impl Into<String>) -> Self {
-        self.passphrase = Some(pp.into());
+    /// PKCS#8 PEM Ed25519 private key, or a path to that PEM. Also reads
+    /// `GODARK_PRIVATE_KEY` / `GDX_PRIVATE_KEY` and the `_PATH` variants.
+    pub fn private_key(mut self, pem_or_path: impl Into<String>) -> Self {
+        self.private_key = Some(pem_or_path.into());
         self
     }
 
@@ -245,9 +309,11 @@ impl GodarkConfigBuilder {
         self
     }
 
-    /// Set the account explicitly. Required when the edge auth response does
-    /// not return `account` (e.g. localnet / static-key auth). Falls back to
-    /// `GODARK_ACCOUNT` / `GDX_ACCOUNT` environment variables at build time.
+    /// Set the account explicitly. REST does not receive it from the edge
+    /// (the key selects the account). WebSocket login uses the login reply
+    /// when present, then this value. Falls back to `GODARK_ACCOUNT` /
+    /// `GDX_ACCOUNT` at build time. Local stack:
+    /// `4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`.
     pub fn account(mut self, account: impl Into<String>) -> Self {
         self.account_input = Some(account.into());
         self
@@ -266,42 +332,28 @@ impl GodarkConfigBuilder {
     }
 
     pub fn build(self) -> Result<GodarkConfig, GodarkError> {
-        let (auth_token, api_key_id, api_secret, passphrase) =
-            match (self.api_key_id, self.api_secret, self.api_key) {
-                (Some(id), Some(secret), None) => {
-                    let pp = resolve_passphrase(self.passphrase.as_deref()).ok_or_else(|| {
-                        GodarkError::Config(
-                            "passphrase is required when using api_key_id and api_secret".into(),
-                        )
+        let (auth_token, api_key_id, private_key) =
+            match (self.api_key_id, self.private_key, self.api_key) {
+                (Some(id), pem, None) => {
+                    let pem = resolve_private_key(pem.as_deref()).ok_or_else(|| {
+                        GodarkError::Config("private_key is required when using api_key_id".into())
                     })?;
-                    // Do not concatenate the secret into auth_token — connect mints a JWT.
-                    (String::new(), Some(id), Some(secret), Some(pp))
+                    (String::new(), Some(id), Some(pem))
                 }
-                (None, None, Some(key)) => {
-                    if self
-                        .passphrase
-                        .as_ref()
-                        .is_some_and(|pp| !pp.trim().is_empty())
-                    {
-                        return Err(GodarkError::Config(
-                            "passphrase must not be set when using legacy api_key".into(),
-                        ));
-                    }
-                    (key, None, None, None)
-                }
-                (Some(_), None, _) | (None, Some(_), _) => {
+                (None, None, Some(key)) => (key, None, None),
+                (_, Some(_), Some(_)) | (Some(_), _, Some(_)) => {
                     return Err(GodarkError::Config(
-                        "api_key_id and api_secret must be provided together".into(),
+                        "use either api_key or (api_key_id, private_key), not both".into(),
                     ));
                 }
-                (Some(_), Some(_), Some(_)) => {
+                (None, Some(_), _) => {
                     return Err(GodarkError::Config(
-                        "use either api_key or (api_key_id, api_secret), not both".into(),
+                        "api_key_id and private_key must be provided together".into(),
                     ));
                 }
                 (None, None, None) => {
                     return Err(GodarkError::Config(
-                        "provide api_key or both api_key_id and api_secret".into(),
+                        "provide api_key or both api_key_id and private_key".into(),
                     ));
                 }
             };
@@ -355,8 +407,7 @@ impl GodarkConfigBuilder {
             place_order_terminal_timeout,
             explicit_symbol_map: self.explicit_symbol_map,
             api_key_id,
-            api_secret,
-            passphrase,
+            private_key,
             instrument_decimals: crate::instruments::offline_instrument_decimals(),
         })
     }
@@ -394,23 +445,44 @@ fn infer_environment_from_edge_url(base: &str) -> Environment {
     Environment::Testnet
 }
 
-/// Resolve passphrase: constructor arg wins, then env vars.
-pub fn resolve_passphrase(explicit: Option<&str>) -> Option<String> {
-    if let Some(v) = explicit {
+/// Resolve a PKCS#8 PEM: constructor arg wins, then env. A path to a PEM file
+/// is read when the value does not contain `BEGIN`.
+pub fn resolve_private_key(explicit: Option<&str>) -> Option<String> {
+    let raw = if let Some(v) = explicit {
         let trimmed = v.trim();
         if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
+            Some(trimmed.to_string())
+        } else {
+            None
+        }
+    } else {
+        [
+            "GODARK_PRIVATE_KEY",
+            "GDX_PRIVATE_KEY",
+            "GODARK_PRIVATE_KEY_PATH",
+            "GDX_PRIVATE_KEY_PATH",
+        ]
+        .into_iter()
+        .find_map(|key| {
+            env::var(key).ok().and_then(|v| {
+                let trimmed = v.trim().to_string();
+                (!trimmed.is_empty()).then_some(trimmed)
+            })
+        })
+    }?;
+    if raw.contains("BEGIN") {
+        if !raw.contains('\n') {
+            return Some(raw.replace("\\n", "\n"));
+        }
+        return Some(raw);
+    }
+    if let Ok(s) = std::fs::read_to_string(&raw) {
+        let trimmed = s.trim().to_string();
+        if !trimmed.is_empty() {
+            return Some(trimmed);
         }
     }
-    for key in &["GODARK_PASSPHRASE", "GDX_PASSPHRASE"] {
-        if let Ok(v) = env::var(key) {
-            let trimmed = v.trim().to_string();
-            if !trimmed.is_empty() {
-                return Some(trimmed);
-            }
-        }
-    }
-    None
+    Some(raw)
 }
 
 /// Resolve account from `GODARK_ACCOUNT` or `GDX_ACCOUNT` environment variables.
@@ -552,7 +624,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::{
-        gomarket_url, resolve_edge_base_url, resolve_passphrase, ws_url, Environment,
+        gomarket_url, resolve_edge_base_url, resolve_private_key, ws_url, Environment,
         GodarkConfigBuilder, GodarkError,
     };
 
@@ -563,102 +635,140 @@ mod tests {
     fn test_builder_api_key_pair() {
         let cfg = GodarkConfigBuilder::new()
             .api_key_id("id")
-            .api_secret("secret")
-            .passphrase("pp")
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+-----END PRIVATE KEY-----
+",
+            )
             .build()
             .unwrap();
         assert!(cfg.auth_token.is_empty());
         assert_eq!(cfg.api_key_id.as_deref(), Some("id"));
-        assert_eq!(cfg.api_secret.as_deref(), Some("secret"));
-        assert_eq!(cfg.passphrase.as_deref(), Some("pp"));
-        assert!(!cfg.auth_token.contains("secret"));
+        assert!(cfg
+            .private_key
+            .as_deref()
+            .unwrap_or("")
+            .contains("BEGIN PRIVATE KEY"));
     }
 
     #[test]
-    fn test_builder_api_key_pair_requires_passphrase() {
-        let _guard = ENV_LOCK.lock().unwrap();
-        let old_g = std::env::var("GODARK_PASSPHRASE").ok();
-        let old_x = std::env::var("GDX_PASSPHRASE").ok();
-        std::env::remove_var("GODARK_PASSPHRASE");
-        std::env::remove_var("GDX_PASSPHRASE");
+    fn one_line_escaped_pem_signs() {
+        let multi = "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f\n-----END PRIVATE KEY-----\n";
+        let one = multi.replace('\n', "\\n");
+        let resolved = resolve_private_key(Some(&one)).expect("pem");
+        assert_eq!(resolved, multi);
+        use ed25519_dalek::pkcs8::DecodePrivateKey;
+        use ed25519_dalek::{Signer, SigningKey};
+        let sign = |pem: &str| {
+            SigningKey::from_pkcs8_pem(pem)
+                .expect("key")
+                .sign(b"1700000000000GET/ws/v1")
+                .to_bytes()
+        };
+        assert_eq!(sign(&resolved), sign(multi));
+        let v2 = "-----BEGIN PRIVATE KEY-----\nMFECAQEwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f\ngSEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=\n-----END PRIVATE KEY-----\n";
+        assert_eq!(sign(v2), sign(multi));
+    }
 
+    const KEY_ENV: [&str; 4] = [
+        "GODARK_PRIVATE_KEY",
+        "GDX_PRIVATE_KEY",
+        "GODARK_PRIVATE_KEY_PATH",
+        "GDX_PRIVATE_KEY_PATH",
+    ];
+
+    fn take_key_env() -> Vec<(&'static str, Option<String>)> {
+        KEY_ENV
+            .iter()
+            .map(|k| {
+                let old = std::env::var(k).ok();
+                std::env::remove_var(k);
+                (*k, old)
+            })
+            .collect()
+    }
+
+    fn restore_key_env(saved: Vec<(&'static str, Option<String>)>) {
+        for (k, v) in saved {
+            match v {
+                Some(v) => std::env::set_var(k, v),
+                None => std::env::remove_var(k),
+            }
+        }
+    }
+
+    #[test]
+    fn test_builder_api_key_id_requires_private_key() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let saved = take_key_env();
         let err = GodarkConfigBuilder::new()
             .api_key_id("id")
-            .api_secret("secret")
             .build()
             .unwrap_err();
-        assert!(matches!(err, GodarkError::Config(ref msg) if msg.contains("passphrase")));
-
-        if let Some(v) = old_g {
-            std::env::set_var("GODARK_PASSPHRASE", v);
-        } else {
-            std::env::remove_var("GODARK_PASSPHRASE");
-        }
-        if let Some(v) = old_x {
-            std::env::set_var("GDX_PASSPHRASE", v);
-        } else {
-            std::env::remove_var("GDX_PASSPHRASE");
-        }
+        restore_key_env(saved);
+        assert!(matches!(err, GodarkError::Config(ref msg) if msg.contains("private_key")));
     }
 
     #[test]
-    fn test_builder_legacy_rejects_passphrase() {
+    fn test_builder_legacy_rejects_private_key() {
         let err = GodarkConfigBuilder::new()
             .api_key("k")
-            .passphrase("pp")
+            .private_key("pem")
             .build()
             .unwrap_err();
-        assert!(matches!(err, GodarkError::Config(ref msg) if msg.contains("passphrase")));
+        assert!(matches!(err, GodarkError::Config(ref msg) if msg.contains("not both")));
     }
 
     #[test]
-    fn test_builder_api_key_pair_passphrase_from_env() {
+    fn test_builder_private_key_from_env() {
         let _guard = ENV_LOCK.lock().unwrap();
-        let old_g = std::env::var("GODARK_PASSPHRASE").ok();
-        let old_x = std::env::var("GDX_PASSPHRASE").ok();
-        std::env::remove_var("GODARK_PASSPHRASE");
-        std::env::set_var("GDX_PASSPHRASE", "env-pp");
-
-        let cfg = GodarkConfigBuilder::new()
-            .api_key_id("id")
-            .api_secret("secret")
-            .build()
-            .unwrap();
+        let saved = take_key_env();
+        std::env::set_var("GDX_PRIVATE_KEY", "env-pem");
+        let cfg = GodarkConfigBuilder::new().api_key_id("id").build();
+        restore_key_env(saved);
+        let cfg = cfg.unwrap();
         assert!(cfg.auth_token.is_empty());
-        assert_eq!(cfg.passphrase.as_deref(), Some("env-pp"));
-        assert!(!cfg.auth_token.contains("secret"));
-
-        if let Some(v) = old_g {
-            std::env::set_var("GODARK_PASSPHRASE", v);
-        } else {
-            std::env::remove_var("GODARK_PASSPHRASE");
-        }
-        if let Some(v) = old_x {
-            std::env::set_var("GDX_PASSPHRASE", v);
-        } else {
-            std::env::remove_var("GDX_PASSPHRASE");
-        }
+        assert_eq!(cfg.private_key.as_deref(), Some("env-pem"));
     }
 
     #[test]
-    fn test_resolve_passphrase_prefers_constructor() {
+    fn test_builder_private_key_path_from_env() {
         let _guard = ENV_LOCK.lock().unwrap();
-        std::env::set_var("GDX_PASSPHRASE", "from-env");
+        let saved = take_key_env();
+        let path = std::env::temp_dir().join(format!("godark-cfg-{}.pem", std::process::id()));
+        std::fs::write(
+            &path,
+            "-----BEGIN PRIVATE KEY-----\nx\n-----END PRIVATE KEY-----\n",
+        )
+        .unwrap();
+        std::env::set_var("GODARK_PRIVATE_KEY_PATH", &path);
+        let cfg = GodarkConfigBuilder::new().api_key_id("id").build();
+        restore_key_env(saved);
+        std::fs::remove_file(&path).ok();
+        let pem = cfg.unwrap().private_key.unwrap_or_default();
+        assert!(pem.starts_with("-----BEGIN PRIVATE KEY-----"), "{pem}");
+    }
+
+    #[test]
+    fn test_resolve_private_key_prefers_constructor() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        std::env::set_var("GDX_PRIVATE_KEY", "from-env");
         assert_eq!(
-            resolve_passphrase(Some("explicit")),
+            resolve_private_key(Some("explicit")),
             Some("explicit".into())
         );
-        std::env::remove_var("GDX_PASSPHRASE");
+        std::env::remove_var("GDX_PRIVATE_KEY");
     }
 
     #[test]
-    fn test_resolve_passphrase_from_godark_env() {
+    fn test_resolve_private_key_from_godark_env() {
         let _guard = ENV_LOCK.lock().unwrap();
-        std::env::set_var("GODARK_PASSPHRASE", "godark-pw");
-        std::env::set_var("GDX_PASSPHRASE", "gdx-pw");
-        assert_eq!(resolve_passphrase(None), Some("godark-pw".into()));
-        std::env::remove_var("GODARK_PASSPHRASE");
-        std::env::remove_var("GDX_PASSPHRASE");
+        std::env::set_var("GODARK_PRIVATE_KEY", "godark-pw");
+        std::env::set_var("GDX_PRIVATE_KEY", "gdx-pw");
+        assert_eq!(resolve_private_key(None), Some("godark-pw".into()));
+        std::env::remove_var("GODARK_PRIVATE_KEY");
+        std::env::remove_var("GDX_PRIVATE_KEY");
     }
 
     #[test]
@@ -692,7 +802,12 @@ mod tests {
         let err = GodarkConfigBuilder::new()
             .api_key("k")
             .api_key_id("id")
-            .api_secret("secret")
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+-----END PRIVATE KEY-----
+",
+            )
             .build()
             .unwrap_err();
         assert!(matches!(err, GodarkError::Config(ref msg) if msg.contains("not both")));
@@ -706,11 +821,14 @@ mod tests {
 
     #[test]
     fn test_builder_incomplete_pair_errors() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        std::env::remove_var("GODARK_PRIVATE_KEY");
+        std::env::remove_var("GDX_PRIVATE_KEY");
         let err = GodarkConfigBuilder::new()
             .api_key_id("id")
             .build()
             .unwrap_err();
-        assert!(matches!(err, GodarkError::Config(ref msg) if msg.contains("together")));
+        assert!(matches!(err, GodarkError::Config(ref msg) if msg.contains("private_key")));
     }
 
     #[test]
@@ -773,8 +891,12 @@ mod tests {
 
         let cfg = GodarkConfigBuilder::new()
             .api_key_id("id")
-            .api_secret("secret")
-            .passphrase("pp")
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+-----END PRIVATE KEY-----
+",
+            )
             .build()
             .unwrap();
         assert_eq!(cfg.base_url, "wss://api.godark-dex.com");
@@ -801,8 +923,12 @@ mod tests {
         let cfg = GodarkConfigBuilder::new()
             .environment(Environment::Devnet)
             .api_key_id("id")
-            .api_secret("secret")
-            .passphrase("pp")
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+-----END PRIVATE KEY-----
+",
+            )
             .build()
             .unwrap();
         assert_eq!(cfg.base_url, "wss://api.devnet.godark-dex.com");
@@ -826,8 +952,12 @@ mod tests {
         let cfg = GodarkConfigBuilder::new()
             .environment(Environment::Localnet)
             .api_key_id("id")
-            .api_secret("secret")
-            .passphrase("pp")
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+-----END PRIVATE KEY-----
+",
+            )
             .build()
             .unwrap();
         assert_eq!(cfg.base_url, "ws://127.0.0.1:13300");
@@ -840,8 +970,12 @@ mod tests {
             .environment(Environment::Testnet)
             .hpke_static_public_key_hex("11".repeat(32))
             .api_key_id("id")
-            .api_secret("secret")
-            .passphrase("pp")
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+-----END PRIVATE KEY-----
+",
+            )
             .build()
             .unwrap();
         assert_eq!(
@@ -869,8 +1003,12 @@ mod tests {
         let cfg = GodarkConfigBuilder::new()
             .environment(Environment::Testnet)
             .api_key_id("id")
-            .api_secret("secret")
-            .passphrase("pp")
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+-----END PRIVATE KEY-----
+",
+            )
             .build()
             .unwrap();
         assert_eq!(
