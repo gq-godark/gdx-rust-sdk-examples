@@ -710,7 +710,11 @@ impl GodarkRestClient {
         let (sealed, raw) = self
             .send_encrypted(EncryptedCall::new(
                 "get_order",
-                order_recovery::query_symbol_id(&self.symbol_map, Some("BTC-USDC-PERP"), symbol_hint),
+                order_recovery::query_symbol_id(
+                    &self.symbol_map,
+                    Some("BTC-USDC-PERP"),
+                    symbol_hint,
+                ),
                 &plaintext,
                 &corr_id,
             ))

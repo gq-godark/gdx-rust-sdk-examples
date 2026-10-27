@@ -666,7 +666,9 @@ impl GodarkClient {
             .get("message_type")
             .and_then(|v| v.as_str())
             .unwrap_or("get_order");
-        let body = self.decrypt_command_plaintext(&response, "get_order")?;
+        let body = self
+            .decrypt_command_plaintext(&response, "get_order")
+            .map_err(order_not_found_as_absent)?;
         proto_bridge::parse_get_order_reply(&body, message_type)
     }
 
@@ -1121,11 +1123,7 @@ impl GodarkClient {
         let cmd_to = self.config.transport.command_timeout;
         match tokio::time::timeout(cmd_to, rx).await {
             Ok(Ok(response)) => {
-                if response
-                    .get("_unconfirmed")
-                    .and_then(|v| v.as_bool())
-                    == Some(true)
-                {
+                if response.get("_unconfirmed").and_then(|v| v.as_bool()) == Some(true) {
                     let message = response
                         .get("message")
                         .and_then(|v| v.as_str())
@@ -1299,11 +1297,10 @@ impl GodarkClient {
                 .get("message")
                 .and_then(|v| v.as_str())
                 .unwrap_or("unknown error");
-            return Err(GodarkError::Order {
-                message: message.to_string(),
-                error_code: None,
-                user_message: None,
-            });
+            return Err(crate::order_error_code::make_order_error_from_json(
+                Some(message.to_string()),
+                crate::order_error_code::json_error_code_text(msg.get("error_code")),
+            ));
         }
         if msg_type != "encrypted_push" {
             return Err(GodarkError::Order {
@@ -2182,8 +2179,7 @@ async fn reconnect_transport(
         }
 
         let prev = reconnect_attempts.fetch_add(1, Ordering::SeqCst);
-        let retry_after =
-            Duration::from_millis(login_retry_after_ms.swap(0, Ordering::SeqCst));
+        let retry_after = Duration::from_millis(login_retry_after_ms.swap(0, Ordering::SeqCst));
         let delay = reconnect_backoff_delay(prev, retry_after);
         let _ = reconnect_tx
             .send(ReconnectEvent::Attempting {
@@ -2502,6 +2498,19 @@ fn observe_place_order_update(state: &Arc<Mutex<PlaceOutcomeState>>, update: &Or
         if let Some(sender) = state.waiters.remove(index).sender {
             let _ = sender.send(Ok(update.clone()));
         }
+    }
+}
+
+/// The edge can answer a WebSocket Get Order miss with a cleartext
+/// `ORDER_NOT_FOUND` error before the sealed 2003 ack. Both are the same
+/// sequencer answer, so it is the single not-found result.
+fn order_not_found_as_absent(err: GodarkError) -> GodarkError {
+    match err {
+        GodarkError::Order {
+            error_code: Some(ref code),
+            ..
+        } if code == "ORDER_NOT_FOUND" || code == "2003" => GodarkError::NotFound,
+        other => other,
     }
 }
 
@@ -3042,6 +3051,28 @@ mod tests {
             .build()
             .unwrap_err();
         assert!(matches!(err, GodarkError::Config(ref m) if m.contains("greater than zero")));
+    }
+
+    #[test]
+    fn get_order_cleartext_not_found_is_the_not_found_result() {
+        for code in ["ORDER_NOT_FOUND", "2003"] {
+            let err = crate::order_error_code::make_order_error_from_json(
+                Some("order not found".into()),
+                Some(code.into()),
+            );
+            assert!(matches!(
+                order_not_found_as_absent(err),
+                GodarkError::NotFound
+            ));
+        }
+        let other = crate::order_error_code::make_order_error_from_json(
+            Some("busy".into()),
+            Some("SEQUENCER_BUSY".into()),
+        );
+        assert!(matches!(
+            order_not_found_as_absent(other),
+            GodarkError::Order { .. }
+        ));
     }
 
     #[test]

@@ -54,10 +54,7 @@ fn normalize_inbound_value(val: &Value) -> Value {
                     "error": resolved_err("authentication failed"),
                     "error_code": admit_code
                 });
-                if let Some(retry_after_ms) = data
-                    .and_then(|v| v.get("retry_after_ms"))
-                    .cloned()
-                {
+                if let Some(retry_after_ms) = data.and_then(|v| v.get("retry_after_ms")).cloned() {
                     auth["retry_after_ms"] = retry_after_ms;
                 }
                 auth
@@ -130,9 +127,7 @@ fn normalize_inbound_value(val: &Value) -> Value {
             // id is the decimal header correlation when data omits it.
             let wire_id = val.get("id").and_then(|v| v.as_str()).unwrap_or("");
             let data_obj = data.and_then(|v| v.as_object());
-            let mut correlation = data_obj
-                .and_then(|obj| obj.get("correlation_id"))
-                .cloned();
+            let mut correlation = data_obj.and_then(|obj| obj.get("correlation_id")).cloned();
             if correlation.is_none()
                 && op == "order.encrypted"
                 && !wire_id.is_empty()
@@ -228,26 +223,24 @@ fn normalize_inbound_value(val: &Value) -> Value {
     }
 }
 
-/// Reply to an edge `{"op":"ping","id":..}` with `{"op":"pong","id":<same id>}`.
-/// The reply goes through the write loop like every other frame.
 /// Non-zero correlation on a normalized ack or error. Decimal or 32-char hex.
 fn reply_correlation(val: &Value) -> Option<u128> {
     let raw = val.get("correlation_id")?;
     let parsed = if let Some(n) = raw.as_u64() {
         u128::from(n)
-    } else if let Some(text) = raw.as_str() {
-        let text = text.trim();
+    } else {
+        let text = raw.as_str()?.trim();
         if text.len() == 32 && text.chars().all(|c| c.is_ascii_hexdigit()) {
             u128::from_str_radix(text, 16).ok()?
         } else {
             text.parse().ok()?
         }
-    } else {
-        return None;
     };
     (parsed != 0).then_some(parsed)
 }
 
+/// Reply to an edge `{"op":"ping","id":..}` with `{"op":"pong","id":<same id>}`.
+/// The reply goes through the write loop like every other frame.
 fn edge_ping_reply(val: &Value) -> Option<Message> {
     if val.get("op").and_then(|v| v.as_str()) != Some("ping") {
         return None;
@@ -819,23 +812,23 @@ impl EdgeTransport {
                         .send(TransportEvent::CorrelatedReply(val.clone()))
                         .await;
                 } else {
-                let sub_armed = pending_sub
-                    .lock()
-                    .map(|slot| slot.is_some())
-                    .unwrap_or(false);
-                if sub_armed && pending_cmd.is_none() {
-                    if let Ok(mut slot) = pending_sub.lock() {
-                        if let Some(sub) = slot.take() {
-                            let msg = val
-                                .get("message")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("channel error");
-                            let _ = sub.tx.send(Err(GodarkError::Connection(msg.to_string())));
+                    let sub_armed = pending_sub
+                        .lock()
+                        .map(|slot| slot.is_some())
+                        .unwrap_or(false);
+                    if sub_armed && pending_cmd.is_none() {
+                        if let Ok(mut slot) = pending_sub.lock() {
+                            if let Some(sub) = slot.take() {
+                                let msg = val
+                                    .get("message")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("channel error");
+                                let _ = sub.tx.send(Err(GodarkError::Connection(msg.to_string())));
+                            }
                         }
+                    } else if let Some(cmd) = pending_cmd.take() {
+                        let _ = cmd.tx.send(val.clone());
                     }
-                } else if let Some(cmd) = pending_cmd.take() {
-                    let _ = cmd.tx.send(val.clone());
-                }
                 }
             }
             _ => {}

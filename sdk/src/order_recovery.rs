@@ -301,17 +301,18 @@ mod tests {
     #[tokio::test]
     async fn recovery_get_runs_once_and_classifies_place_codes() {
         let mut calls = 0u32;
-        let busy = recover_unconfirmed_place(Some("bot-1"), GodarkError::Timeout("ack".into()), || {
-            calls += 1;
-            async {
-                Err(crate::order_error_code::make_order_error_from_code(
-                    Some(3011),
-                    None,
-                ))
-            }
-        })
-        .await
-        .expect_err("sequencer busy");
+        let busy =
+            recover_unconfirmed_place(Some("bot-1"), GodarkError::Timeout("ack".into()), || {
+                calls += 1;
+                async {
+                    Err(crate::order_error_code::make_order_error_from_code(
+                        Some(3011),
+                        None,
+                    ))
+                }
+            })
+            .await
+            .expect_err("sequencer busy");
         assert_eq!(calls, 1, "a sent Get is not repeated");
         assert!(
             matches!(busy, GodarkError::UnknownOutcome(_)),
@@ -320,10 +321,8 @@ mod tests {
         assert!(!matches!(busy, GodarkError::PlaceAbsent(_)));
 
         let mut rate_calls = 0u32;
-        let limited = recover_unconfirmed_place(
-            Some("bot-1"),
-            GodarkError::Timeout("ack".into()),
-            || {
+        let limited =
+            recover_unconfirmed_place(Some("bot-1"), GodarkError::Timeout("ack".into()), || {
                 rate_calls += 1;
                 async {
                     Err(GodarkError::Http {
@@ -332,12 +331,14 @@ mod tests {
                         retry_after_ms: Some(3_000),
                     })
                 }
-            },
-        )
-        .await
-        .expect_err("rate limited get");
+            })
+            .await
+            .expect_err("rate limited get");
         assert_eq!(rate_calls, 1);
-        assert!(matches!(limited, GodarkError::UnknownOutcome(_)), "{limited:?}");
+        assert!(
+            matches!(limited, GodarkError::UnknownOutcome(_)),
+            "{limited:?}"
+        );
         assert!(!matches!(limited, GodarkError::PlaceAbsent(_)));
 
         for code in ["CLIENT_ID_LIMIT_EXCEEDED", "4099", "RATE_LIMITED"] {

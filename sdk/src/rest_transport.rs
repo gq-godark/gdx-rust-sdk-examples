@@ -355,9 +355,7 @@ async fn parse_ok_json(r: reqwest::Response) -> Result<Value> {
             status: status.as_u16(),
             body: body.to_string(),
             retry_after_ms: if status.as_u16() == 429 {
-                retry_after
-                    .as_deref()
-                    .and_then(parse_retry_after_value)
+                retry_after.as_deref().and_then(parse_retry_after_value)
             } else {
                 None
             },
