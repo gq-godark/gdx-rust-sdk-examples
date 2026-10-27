@@ -74,6 +74,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!("placed order_id={} success={}", ack.order_id, ack.success);
 
+    live_mark::wait_before_cancel().await;
     live_mark::refresh_rest(&mut client).await?;
     let modify = client
         .modify_order(
