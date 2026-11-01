@@ -24,7 +24,7 @@ use crate::transport::{EdgeTransport, TransportEvent};
 use crate::types::{
     AccountId, AccountMarginUpdate, AccountSummary, AccountSummaryUpdate, BalanceUpdate,
     Confirmation, FundingRateUpdate, LeverageSettings, OpenOrderRow, OpenOrdersSnapshot, OrderAck,
-    OrderRow, OrderUpdate, PositionsSnapshot, ReconnectEvent, SystemHealthUpdate,
+    OrderRow, OrderUpdate, PositionsSnapshot, ReconnectEvent, SystemHealthUpdate, TpslUpdate,
 };
 use crate::wire;
 use prost::Message;
@@ -97,6 +97,8 @@ pub struct GodarkClient {
     account_margin_rx: Option<mpsc::Receiver<AccountMarginUpdate>>,
     leverage_settings_tx: mpsc::Sender<LeverageSettings>,
     leverage_settings_rx: Option<mpsc::Receiver<LeverageSettings>>,
+    tpsl_tx: mpsc::Sender<TpslUpdate>,
+    tpsl_rx: Option<mpsc::Receiver<TpslUpdate>>,
     error_tx: mpsc::Sender<GodarkError>,
     error_rx: Option<mpsc::Receiver<GodarkError>>,
     event_handle: Option<JoinHandle<()>>,
@@ -130,6 +132,7 @@ impl GodarkClient {
         let (funding_rate_tx, funding_rate_rx) = mpsc::channel(64);
         let (account_margin_tx, account_margin_rx) = mpsc::channel(64);
         let (leverage_settings_tx, leverage_settings_rx) = mpsc::channel(64);
+        let (tpsl_tx, tpsl_rx) = mpsc::channel(64);
         let (error_tx, error_rx) = mpsc::channel(256);
         let (reconnect_tx, reconnect_rx) = mpsc::channel(256);
         Self {
@@ -157,6 +160,8 @@ impl GodarkClient {
             account_margin_rx: Some(account_margin_rx),
             leverage_settings_tx,
             leverage_settings_rx: Some(leverage_settings_rx),
+            tpsl_tx,
+            tpsl_rx: Some(tpsl_rx),
             error_tx,
             error_rx: Some(error_rx),
             event_handle: None,
@@ -227,6 +232,11 @@ impl GodarkClient {
     /// `update_leverage`.
     pub fn take_leverage_settings_receiver(&mut self) -> Option<mpsc::Receiver<LeverageSettings>> {
         self.leverage_settings_rx.take()
+    }
+
+    /// TP/SL lifecycle updates (armed, triggered, cancelled) on the orders channel.
+    pub fn take_tpsl_update_receiver(&mut self) -> Option<mpsc::Receiver<TpslUpdate>> {
+        self.tpsl_rx.take()
     }
 
     /// Receive non-fatal background errors (HPKE re-setup failures, push decrypt/parse failures).
@@ -1107,33 +1117,26 @@ impl GodarkClient {
                         Some(code),
                     ));
                 }
-                if msg.get("success").and_then(|v| v.as_bool()) != Some(true) {
-                    let reason = msg.get("error").and_then(|v| v.as_str()).map(String::from);
-                    let code = msg
-                        .get("error_code")
-                        .and_then(|v| v.as_str())
-                        .map(String::from);
-                    return Err(crate::order_error_code::make_order_error_from_json(
-                        reason, code,
-                    ));
+                // Only a sealed ack confirms a command. The edge sends a
+                // cleartext ack only to refuse one, so a cleartext success is
+                // refused too.
+                if msg.get("success").and_then(|v| v.as_bool()) == Some(true) {
+                    return Err(GodarkError::Order {
+                        message:
+                            "cleartext success ack refused: only a sealed ack confirms a command"
+                                .into(),
+                        error_code: None,
+                        user_message: None,
+                    });
                 }
-                Ok(OrderAck {
-                    order_id: msg
-                        .get("order_id")
-                        .and_then(|v| {
-                            v.as_str()
-                                .map(String::from)
-                                .or_else(|| v.as_u64().map(|n| n.to_string()))
-                        })
-                        .unwrap_or_default(),
-                    success: true,
-                    sequence: msg
-                        .get("sequence")
-                        .map(|v| v.to_string())
-                        .unwrap_or_default(),
-                    error_code: None,
-                    error: None,
-                })
+                let reason = msg.get("error").and_then(|v| v.as_str()).map(String::from);
+                let code = msg
+                    .get("error_code")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                Err(crate::order_error_code::make_order_error_from_json(
+                    reason, code,
+                ))
             }
             "encrypted_push" => self.decrypt_ack_push(msg),
             _ => Err(GodarkError::Order {
@@ -1439,6 +1442,7 @@ impl GodarkClient {
         let funding_rate_tx = self.funding_rate_tx.clone();
         let account_margin_tx = self.account_margin_tx.clone();
         let leverage_settings_tx = self.leverage_settings_tx.clone();
+        let tpsl_tx = self.tpsl_tx.clone();
         let error_tx = self.error_tx.clone();
         let session = Arc::clone(&self.session);
         let account = Arc::clone(&self.account);
@@ -1558,6 +1562,9 @@ impl GodarkClient {
                                         DecodedPush::AccountMargin(a) => {
                                             let _ = account_margin_tx.send(a).await;
                                         }
+                                        DecodedPush::TpslUpdate(update) => {
+                                            let _ = tpsl_tx.send(update).await;
+                                        }
                                         DecodedPush::LeverageSettings(settings) => {
                                             let _ = leverage_settings_tx.send(settings).await;
                                         }
@@ -1618,8 +1625,8 @@ impl GodarkClient {
                         tracing::debug!(?payload, "HPKE session invalidated");
                         // The edge's sequencer link moved to a sequencer without this
                         // connection's session: fail in-flight commands (place recovery
-                        // then sends one Get) and set up a new session. The edge
-                        // resubscribes positions itself.
+                        // then sends one Get), set up a new session, then resubscribe:
+                        // the resubscribe is the snapshot refresh after the move.
                         fail_encrypted_ack_waiters(
                             &encrypted_ack_waiters,
                             "in-flight command invalidated",
@@ -1644,6 +1651,12 @@ impl GodarkClient {
                                 if let Ok(mut guard) = session.lock() {
                                     guard.reset();
                                 }
+                            } else if let Err(err) =
+                                resubscribe_desired_channels(&transport, &desired_channels).await
+                            {
+                                let _ = error_tx.try_send(GodarkError::Connection(format!(
+                                    "resubscribe after session_invalidated failed: {err}"
+                                )));
                             }
                         }
                     }
@@ -2118,6 +2131,7 @@ enum DecodedPush {
         positions: Option<PositionsSnapshot>,
     },
     LeverageSettings(LeverageSettings),
+    TpslUpdate(TpslUpdate),
     Ignored,
 }
 
@@ -2199,6 +2213,7 @@ fn decode_decrypted_push(message_type: &str, plaintext: &[u8]) -> Result<Decoded
             Ok(DecodedPush::BalanceAndPosition { balance, positions })
         }
         EdgeMessage::LeverageSettings(settings) => Ok(DecodedPush::LeverageSettings(settings)),
+        EdgeMessage::TpslUpdate(update) => Ok(DecodedPush::TpslUpdate(update)),
         EdgeMessage::Unknown => Ok(DecodedPush::Ignored),
     }
 }

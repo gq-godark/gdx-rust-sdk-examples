@@ -153,6 +153,26 @@ pub struct TpslAck {
     pub reject_text: Option<String>,
 }
 
+/// TP/SL lifecycle push (`tpsl_update`) on the `orders` channel.
+///
+/// `status` is `PENDING`, `ACTIVE`, `TRIGGERED` or `CANCELLED`; `fired_leg`
+/// names the leg (`TAKE_PROFIT` / `STOP_LOSS`) that caused a TRIGGERED close;
+/// `kind` is `ORDER` (parent fill quantity) or `POSITION` (live size). An
+/// unknown wire value is `None`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TpslUpdate {
+    pub parent_order_id: String,
+    pub account: String,
+    pub symbol_id: u64,
+    pub position_side: Side,
+    pub take_profit: Option<String>,
+    pub stop_loss: Option<String>,
+    pub status: Option<String>,
+    pub fired_leg: Option<String>,
+    pub kind: Option<String>,
+    pub timestamp: u64,
+}
+
 /// Ack for account-wide `cancel_all`, `close_all`, or per-symbol `reverse`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CountAck {

@@ -17,7 +17,7 @@ use crate::types::{
     AccountId, AccountSummary, AccountSummaryUpdate, BalanceUpdate, CountAck, FundingRateUpdate,
     LeverageSetting, LeverageSettings, OpenOrderRow, OpenOrdersSnapshot, OrderRow, OrderUpdate,
     PlaceOrderOptions, PositionRow, PositionsSnapshot, PositionsSnapshotSource, SystemHealthUpdate,
-    TpslAck,
+    TpslAck, TpslUpdate,
 };
 
 /// Encode a correlation id (16 raw UUID bytes, big-endian layout) as the
@@ -538,7 +538,7 @@ fn decode_node_response_variant(
         "open_orders_snapshot" => {
             let s = sequencer::OpenOrdersSnapshot::decode(payload)?;
             Ok(NodeResponseKind::OpenOrdersSnapshot(
-                parse_open_orders_snapshot(s),
+                parse_open_orders_snapshot(s)?,
             ))
         }
         "positions_snapshot" => {
@@ -1010,8 +1010,43 @@ pub enum EdgeMessage {
         positions: Option<PositionsSnapshot>,
     },
     LeverageSettings(LeverageSettings),
+    TpslUpdate(TpslUpdate),
     /// Recognized proto variant that this SDK build doesn't decode.
     Unknown,
+}
+
+fn parse_tpsl_update(u: sequencer::TpslUpdate) -> TpslUpdate {
+    let status = match u.status {
+        1 => Some("PENDING"),
+        2 => Some("ACTIVE"),
+        3 => Some("TRIGGERED"),
+        4 => Some("CANCELLED"),
+        _ => None,
+    };
+    let fired_leg = match u.fired_leg {
+        Some(1) => Some("TAKE_PROFIT"),
+        Some(2) => Some("STOP_LOSS"),
+        _ => None,
+    };
+    let kind = match u.kind {
+        1 => Some("ORDER"),
+        2 => Some("POSITION"),
+        _ => None,
+    };
+    TpslUpdate {
+        parent_order_id: u.parent_order_id.to_string(),
+        account: account_from_bytes(&u.account)
+            .map(|a| a.to_string())
+            .unwrap_or_default(),
+        symbol_id: u.symbol_id,
+        position_side: Side::from_proto(u.position_side),
+        take_profit: u.take_profit,
+        stop_loss: u.stop_loss,
+        status: status.map(String::from),
+        fired_leg: fired_leg.map(String::from),
+        kind: kind.map(String::from),
+        timestamp: u.timestamp,
+    }
 }
 
 fn parse_positions_snapshot_source(value: i32) -> PositionsSnapshotSource {
@@ -1023,12 +1058,16 @@ fn parse_positions_snapshot_source(value: i32) -> PositionsSnapshotSource {
     }
 }
 
-pub fn parse_open_orders_snapshot(msg: sequencer::OpenOrdersSnapshot) -> OpenOrdersSnapshot {
-    OpenOrdersSnapshot {
+/// A refused request is its code, not an empty book.
+pub fn parse_open_orders_snapshot(
+    msg: sequencer::OpenOrdersSnapshot,
+) -> Result<OpenOrdersSnapshot, GodarkError> {
+    reject_whole_batch(msg.error_code, msg.reject_text.as_deref())?;
+    Ok(OpenOrdersSnapshot {
         rows: msg.rows.into_iter().map(parse_open_order_row).collect(),
         server_timestamp: msg.server_timestamp,
         correlation_id: correlation_id_to_u128(&msg.correlation_id),
-    }
+    })
 }
 
 fn parse_open_order_row(row: sequencer::OpenOrderRow) -> OpenOrderRow {
@@ -1218,11 +1257,10 @@ pub fn parse_sequencer_to_edge_message(
                 positions: bp.pos_data.map(parse_positions_snapshot).transpose()?,
             })
         }
-        "tpsl_update"
-        | "instrument_update"
-        | "order_history_insert"
-        | "open_interest_update"
-        | "funding_payment" => Ok(EdgeMessage::Unknown),
+        "tpsl_update" => {
+            let u = sequencer::TpslUpdate::decode(data)?;
+            Ok(EdgeMessage::TpslUpdate(parse_tpsl_update(u)))
+        }
         "leverage_settings" => {
             let ls = sequencer::LeverageSettings::decode(data)?;
             Ok(EdgeMessage::LeverageSettings(parse_leverage_settings(ls)?))
@@ -2824,5 +2862,15 @@ mod tests {
             super::correlation_id_to_u128(&body),
             u128::from_be_bytes(uuid_bytes)
         );
+    }
+
+    #[test]
+    fn refused_open_orders_snapshot_is_an_error() {
+        let msg = sequencer::OpenOrdersSnapshot {
+            error_code: Some(9999),
+            reject_text: Some("busy".into()),
+            ..Default::default()
+        };
+        assert!(parse_open_orders_snapshot(msg).is_err());
     }
 }

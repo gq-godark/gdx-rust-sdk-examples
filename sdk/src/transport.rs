@@ -121,8 +121,7 @@ fn normalize_inbound_value(val: &Value) -> Value {
                 serde_json::json!({ "type": "ack", "success": true })
             }
         }
-        "order.place" | "order.cancel" | "order.modify" | "order.mass_quote"
-        | "order.batch_cancel" | "order.batch_modify" | "order.encrypted" => {
+        "order.encrypted" => {
             // Edge replies to a binary encrypted order with op order.encrypted.
             // id is the decimal header correlation when data omits it.
             let wire_id = val.get("id").and_then(|v| v.as_str()).unwrap_or("");
@@ -175,7 +174,8 @@ fn normalize_inbound_value(val: &Value) -> Value {
                     {
                         let mut ack = serde_json::json!({
                             "type": "ack",
-                            "success": d.get("success").cloned().unwrap_or(Value::Bool(true)),
+                            // A cleartext reply only ever refuses a command.
+                            "success": d.get("success").cloned().unwrap_or(Value::Bool(false)),
                             "order_id": d.get("order_id"),
                             "sequence": d.get("sequence"),
                             "error": d.get("error"),
@@ -931,7 +931,7 @@ mod tests {
     fn test_docs_encrypted_batch_preserves_response_aad_fields() {
         let normalized = normalize_inbound_value(&json!({
             "id": "request-1",
-            "op": "order.mass_quote",
+            "op": "order.encrypted",
             "code": 0,
             "data": {
                 "message_type": "mass_quote_ack",
@@ -954,7 +954,7 @@ mod tests {
     fn test_docs_batch_error_is_normalized() {
         let normalized = normalize_inbound_value(&json!({
             "id": "request-1",
-            "op": "order.mass_quote",
+            "op": "order.encrypted",
             "code": 503,
             "message": "system temporarily unavailable, retry",
             "data": {}

@@ -1137,43 +1137,25 @@ fn snapshot_rpc_error(kind: proto_bridge::NodeResponseKind, expected: &str) -> G
     }
 }
 
+/// A cleartext REST reply. Only a sealed ack confirms a command, so this is
+/// always an error: the edge's refusal with its code, or a refused success.
 pub(crate) fn parse_order_ack(v: &Value) -> Result<OrderAck, GodarkError> {
+    let reason = v.get("error").and_then(|x| x.as_str()).map(String::from);
     if let Some(code) = crate::order_error_code::rejecting_json_error_code(v.get("error_code")) {
-        let reason = v.get("error").and_then(|x| x.as_str()).map(String::from);
         return Err(make_order_error_from_json(reason, Some(code)));
     }
-    let success = v.get("success").and_then(|x| x.as_bool()).unwrap_or(false);
-    if !success {
-        let reason = v.get("error").and_then(|x| x.as_str()).map(String::from);
-        let code = v
-            .get("error_code")
-            .and_then(|x| x.as_str())
-            .map(String::from);
-        return Err(make_order_error_from_json(reason, code));
+    if v.get("success").and_then(|x| x.as_bool()) == Some(true) {
+        return Err(GodarkError::Order {
+            message: "cleartext success ack refused: only a sealed ack confirms a command".into(),
+            error_code: None,
+            user_message: None,
+        });
     }
-    let order_id = v
-        .get("order_id")
-        .and_then(|x| {
-            x.as_str()
-                .map(String::from)
-                .or_else(|| x.as_u64().map(|n| n.to_string()))
-        })
-        .unwrap_or_default();
-    let sequence = v
-        .get("sequence")
-        .and_then(|x| {
-            x.as_str()
-                .map(String::from)
-                .or_else(|| x.as_u64().map(|n| n.to_string()))
-        })
-        .unwrap_or_default();
-    Ok(OrderAck {
-        order_id,
-        success: true,
-        sequence,
-        error_code: None,
-        error: None,
-    })
+    let code = v
+        .get("error_code")
+        .and_then(|x| x.as_str())
+        .map(String::from);
+    Err(make_order_error_from_json(reason, code))
 }
 
 fn is_terminal_status(status: OrderStatus) -> bool {
@@ -1356,15 +1338,17 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
     }
 
     #[test]
-    fn parse_ack_success_returns_ids_as_strings() {
+    fn cleartext_success_ack_is_refused() {
         let v = json!({
             "success": true,
             "order_id": "9999",
             "sequence": "7"
         });
-        let ack = parse_order_ack(&v).unwrap();
-        assert_eq!(ack.order_id, "9999");
-        assert_eq!(ack.sequence, "7");
+        let err = parse_order_ack(&v).unwrap_err();
+        assert!(
+            err.to_string().contains("only a sealed ack confirms"),
+            "{err}"
+        );
     }
 
     #[test]
