@@ -280,6 +280,12 @@ pub async fn flatten_small_positions(
                 buy_limit(mark).ok_or("mark too small to flatten a long")?,
             ),
             Side::Sell => (Side::Buy, sell_limit(mark)),
+            Side::Unspecified => {
+                return Err(format!(
+                    "position on symbol {} has an unknown side",
+                    row.symbol_id
+                ))
+            }
         };
         println!(
             "flatten reduce-only {:?} qty={qty} @ {price} (position was {:?} {})",

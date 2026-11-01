@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 pub enum Side {
     Buy,
     Sell,
+    /// A side value this SDK does not know; never sent.
+    Unspecified,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -46,6 +48,8 @@ pub enum OrderUpdateType {
     Modified,
     CancelRejected,
     ModifyRejected,
+    /// Received and recorded by the sequencer; validation pending, not on the book.
+    Ack,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -81,6 +85,8 @@ pub enum CancelReason {
     ReduceOnly,
     StpExpireTaker,
     StpCancelResting,
+    /// The taker's minimum fill size could not be met by the rest of the book.
+    MinFillRemainder,
 }
 
 // Proto i32 -> enum conversions
@@ -90,7 +96,7 @@ impl Side {
         match v {
             1 => Self::Buy,
             2 => Self::Sell,
-            _ => Self::Buy,
+            _ => Self::Unspecified,
         }
     }
 
@@ -98,6 +104,7 @@ impl Side {
         match self {
             Self::Buy => 1,
             Self::Sell => 2,
+            Self::Unspecified => 0,
         }
     }
 }
@@ -182,6 +189,7 @@ impl OrderUpdateType {
             6 => Self::Modified,
             7 => Self::CancelRejected,
             8 => Self::ModifyRejected,
+            9 => Self::Ack,
             _ => Self::Open,
         }
     }
@@ -196,6 +204,7 @@ impl OrderUpdateType {
             Self::Modified => 6,
             Self::CancelRejected => 7,
             Self::ModifyRejected => 8,
+            Self::Ack => 9,
         }
     }
 }
@@ -214,6 +223,7 @@ impl CancelReason {
             9 => Some(Self::ReduceOnly),
             10 => Some(Self::StpExpireTaker),
             11 => Some(Self::StpCancelResting),
+            12 => Some(Self::MinFillRemainder),
             _ => None,
         }
     }
@@ -231,6 +241,7 @@ impl CancelReason {
             Self::ReduceOnly => 9,
             Self::StpExpireTaker => 10,
             Self::StpCancelResting => 11,
+            Self::MinFillRemainder => 12,
         }
     }
 }
@@ -257,7 +268,58 @@ pub(crate) fn request_type_to_proto(s: &str) -> i32 {
         "close_all" => 17,
         "reverse" => 18,
         "get_order" => 19,
+        "set_referrer" => 20,
         _ => 0,
+    }
+}
+
+/// Where core routes a request type (`RequestType::partition`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Partition {
+    /// One market's book; the header names the market.
+    Book,
+    /// The account lane; the header names no market.
+    Account,
+    /// One market's book, or the account lane for every market.
+    BookOrAccount,
+}
+
+/// The partition core routes `request_type` to, or `None` for an unknown type.
+pub fn request_partition(request_type: &str) -> Option<Partition> {
+    match request_type {
+        "place" | "cancel" | "modify" | "update_leverage" | "adjust_margin" | "mass_quote"
+        | "batch_cancel" | "batch_modify" | "cancel_tpsl" | "amend_tpsl" | "update_margin_mode"
+        | "reverse" => Some(Partition::Book),
+        "cancel_all" | "close_all" => Some(Partition::BookOrAccount),
+        "subscribe" | "get_open_orders" | "get_positions" | "get_account" | "get_order"
+        | "set_referrer" => Some(Partition::Account),
+        _ => None,
+    }
+}
+
+/// Header `symbol_id` for `request_type`: the market for a book request,
+/// `None` for the account lane. Core refuses a header whose key does not fit
+/// the request type, so a mismatch is an error here.
+pub fn header_symbol_for(
+    request_type: &str,
+    symbol_id: Option<u64>,
+) -> Result<Option<u64>, crate::error::GodarkError> {
+    use crate::error::GodarkError::InvalidInput;
+    let partition = request_partition(request_type)
+        .ok_or_else(|| InvalidInput(format!("unknown request type: {request_type:?}")))?;
+    if symbol_id == Some(0) {
+        return Err(InvalidInput(format!(
+            "{request_type}: symbol id must be positive"
+        )));
+    }
+    match (partition, symbol_id) {
+        (Partition::Book, None) => Err(InvalidInput(format!(
+            "{request_type} goes to one market's book and must name it"
+        ))),
+        (Partition::Account, Some(_)) => Err(InvalidInput(format!(
+            "{request_type} goes to the account lane and names no market"
+        ))),
+        _ => Ok(symbol_id),
     }
 }
 
@@ -380,8 +442,9 @@ mod tests {
     }
 
     #[test]
-    fn test_unknown_proto_value_returns_default() {
-        assert_eq!(Side::from_proto(99), Side::Buy);
+    fn test_unknown_side_is_unspecified_not_buy() {
+        assert_eq!(Side::from_proto(99), Side::Unspecified);
+        assert_eq!(Side::from_proto(0), Side::Unspecified);
     }
 
     #[test]
@@ -429,5 +492,27 @@ mod tests {
         let c = s;
         assert_eq!(c, s);
         let _ = format!("{:?}", Side::Sell);
+    }
+
+    #[test]
+    fn test_order_update_type_and_cancel_reason_match_proto() {
+        use crate::generated::common::v1 as pb;
+        for v in 1..=9 {
+            assert_eq!(OrderUpdateType::from_proto(v).to_proto(), v);
+        }
+        assert_eq!(
+            OrderUpdateType::from_proto(pb::OrderUpdateType::Ack as i32),
+            OrderUpdateType::Ack
+        );
+        for v in 1..=12 {
+            assert_eq!(
+                CancelReason::from_proto(v).map(CancelReason::to_proto),
+                Some(v)
+            );
+        }
+        assert_eq!(
+            CancelReason::from_proto(pb::CancelReason::MinFillRemainder as i32),
+            Some(CancelReason::MinFillRemainder)
+        );
     }
 }

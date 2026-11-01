@@ -5,37 +5,8 @@
 //! Get Order. An existing row is the place result. A confirmed miss may be
 //! retried. A failed query is [`GodarkError::UnknownOutcome`].
 
-use std::collections::HashMap;
-
 use crate::error::GodarkError;
 use crate::types::{OrderAck, OrderRow};
-
-/// Header symbol for Get Order. The body selects the order. The header still
-/// needs a symbol the edge accepts. Order: the hint (place symbol), the
-/// configured default, then the lowest id. The lowest id is sorted. It does
-/// not follow `HashMap` iteration order.
-pub(crate) fn query_symbol_id(
-    symbol_map: &HashMap<String, u64>,
-    default_symbol: Option<&str>,
-    hint: Option<&str>,
-) -> u64 {
-    for name in [hint, default_symbol] {
-        if let Some(id) = positive_symbol(symbol_map, name) {
-            return id;
-        }
-    }
-    symbol_map
-        .values()
-        .copied()
-        .filter(|id| *id > 0)
-        .min()
-        .unwrap_or(1)
-}
-
-fn positive_symbol(symbol_map: &HashMap<String, u64>, name: Option<&str>) -> Option<u64> {
-    let name = name.map(str::trim).filter(|name| !name.is_empty())?;
-    symbol_map.get(name).copied().filter(|id| *id > 0)
-}
 
 /// Transport died or timed out before the sequencer ack was definitive.
 pub(crate) fn outcome_is_unconfirmed(err: &GodarkError) -> bool {
@@ -280,22 +251,6 @@ mod tests {
         .expect("triggered parent is placed");
         assert_eq!(ack.order_id, "42");
         assert!(ack.success);
-    }
-
-    #[test]
-    fn admission_symbol_is_deterministic_and_uses_hint() {
-        let mut map = HashMap::new();
-        map.insert("Z".into(), 9);
-        map.insert("Y".into(), 4);
-        for _ in 0..100 {
-            assert_eq!(query_symbol_id(&map, Some("BTC-USDC-PERP"), None), 4);
-        }
-        map.insert("SOL-USDC-PERP".into(), 5);
-        assert_eq!(
-            query_symbol_id(&map, Some("BTC-USDC-PERP"), Some("SOL-USDC-PERP")),
-            5
-        );
-        assert_eq!(query_symbol_id(&map, Some("Z"), None), 9);
     }
 
     #[tokio::test]

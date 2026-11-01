@@ -297,6 +297,9 @@ pub struct GetOrderReply {
     pub correlation_id: ::prost::alloc::vec::Vec<u8>,
     #[prost(message, optional, tag = "2")]
     pub order: ::core::option::Option<OrderRow>,
+    /// Fixed-point scale of the decimal strings in `order`.
+    #[prost(uint32, tag = "3")]
+    pub decimal_places: u32,
 }
 /// One row of the open-orders snapshot. Mirrors the key fields the UI needs
 /// to display and reconcile working orders after a refresh.
@@ -369,9 +372,8 @@ pub struct OpenOrdersSnapshot {
     #[prost(string, optional, tag = "6")]
     pub reject_text: ::core::option::Option<::prost::alloc::string::String>,
 }
-/// One row of a terminal-state order for edge Postgres persistence
-/// (`OrderHistoryInsertMessage`) and Edge WS JSON history. Mirrors
-/// `OpenOrderRow` plus terminal-state metadata.
+/// One terminal order: the plaintext of a `RECORD_KIND_ORDER` sealed record.
+/// Mirrors `OpenOrderRow` plus terminal-state metadata.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct OrderHistoryRow {
     /// --- Core order fields (1–13 aligned with OpenOrderRow) ---
@@ -722,6 +724,18 @@ pub struct UpdateMarginModeRequest {
     #[prost(bytes = "vec", tag = "4")]
     pub correlation_id: ::prost::alloc::vec::Vec<u8>,
 }
+/// Link the session account to its referrer, once, before its first fill.
+/// Edge resolves the referral code to `referrer`; the request travels in the
+/// account's encrypted session, so Edge cannot change it.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SetReferrerRequest {
+    #[prost(bytes = "vec", tag = "1")]
+    pub account: ::prost::alloc::vec::Vec<u8>,
+    #[prost(bytes = "vec", tag = "2")]
+    pub referrer: ::prost::alloc::vec::Vec<u8>,
+    #[prost(bytes = "vec", tag = "3")]
+    pub correlation_id: ::prost::alloc::vec::Vec<u8>,
+}
 /// Cancel TP/SL without cancelling the parent entry or flattening the position.
 /// order_id is the parent; 0 plus symbol_id and position_side selects the open-position leg.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -809,7 +823,7 @@ pub struct TpslUpdate {
 pub struct EdgeSequencerRequest {
     #[prost(
         oneof = "edge_sequencer_request::Inner",
-        tags = "1, 2, 3, 4, 5, 6, 7, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 26, 27, 28, 29, 32"
+        tags = "1, 2, 3, 4, 5, 6, 7, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 26, 27, 28, 29, 32, 33, 34"
     )]
     pub inner: ::core::option::Option<edge_sequencer_request::Inner>,
 }
@@ -865,7 +879,32 @@ pub mod edge_sequencer_request {
         GetOrder(super::GetOrderRequest),
         #[prost(message, tag = "32")]
         Admin(super::SignedAdmin),
+        #[prost(message, tag = "33")]
+        RegisterViewingKey(super::RegisterViewingKeyRequest),
+        #[prost(message, tag = "34")]
+        SetReferrer(super::SetReferrerRequest),
     }
+}
+/// A version of the X25519 key that the account's history is sealed to. The
+/// owner wallet signs the "GoDark viewing key v1" message over these fields;
+/// the account is the owner address of `signer`.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct RegisterViewingKeyRequest {
+    /// 32-byte Solana wallet public key.
+    #[prost(bytes = "vec", tag = "1")]
+    pub signer: ::prost::alloc::vec::Vec<u8>,
+    /// 32-byte X25519 public key.
+    #[prost(bytes = "vec", tag = "2")]
+    pub public_key: ::prost::alloc::vec::Vec<u8>,
+    /// 1 for the first key; each rotation adds 1.
+    #[prost(uint32, tag = "3")]
+    pub key_version: u32,
+    /// The signature is not valid after this time (unix seconds).
+    #[prost(uint64, tag = "4")]
+    pub expires_unix: u64,
+    /// 64-byte Ed25519 signature.
+    #[prost(bytes = "vec", tag = "5")]
+    pub signature: ::prost::alloc::vec::Vec<u8>,
 }
 /// An admin action: exact JSON payload bytes and ed25519 signatures over
 /// sha256("gdx-admin/v1" || payload). The sequencer verifies, then parses.
@@ -882,52 +921,6 @@ pub struct AdminSignature {
     pub key: ::prost::alloc::vec::Vec<u8>,
     #[prost(bytes = "vec", tag = "2")]
     pub signature: ::prost::alloc::vec::Vec<u8>,
-}
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct InstrumentRow {
-    #[prost(uint64, tag = "1")]
-    pub symbol_id: u64,
-    #[prost(string, tag = "2")]
-    pub symbol: ::prost::alloc::string::String,
-    #[prost(string, tag = "3")]
-    pub base: ::prost::alloc::string::String,
-    #[prost(string, tag = "4")]
-    pub quote: ::prost::alloc::string::String,
-    #[prost(string, tag = "5")]
-    pub contract_type: ::prost::alloc::string::String,
-    #[prost(string, tag = "6")]
-    pub underlying: ::prost::alloc::string::String,
-    #[prost(string, tag = "7")]
-    pub index_description: ::prost::alloc::string::String,
-    #[prost(string, tag = "8")]
-    pub settlement_currency: ::prost::alloc::string::String,
-    #[prost(string, tag = "9")]
-    pub settlement_type: ::prost::alloc::string::String,
-    #[prost(string, tag = "10")]
-    pub position_size_unit: ::prost::alloc::string::String,
-    #[prost(uint32, tag = "11")]
-    pub price_decimals: u32,
-    #[prost(uint32, tag = "12")]
-    pub quantity_decimals: u32,
-    #[prost(uint64, tag = "13")]
-    pub tick_size_units: u64,
-    #[prost(uint64, tag = "14")]
-    pub lot_size_units: u64,
-    #[prost(uint64, tag = "15")]
-    pub max_order_size_units: u64,
-    #[prost(string, tag = "16")]
-    pub status: ::prost::alloc::string::String,
-    #[prost(uint32, tag = "17")]
-    pub max_leverage: u32,
-    #[prost(string, optional, tag = "18")]
-    pub pyth_feed_id: ::core::option::Option<::prost::alloc::string::String>,
-    #[prost(uint32, optional, tag = "19")]
-    pub pyth_lazer_id: ::core::option::Option<u32>,
-}
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct InstrumentUpdate {
-    #[prost(message, repeated, tag = "1")]
-    pub instruments: ::prost::alloc::vec::Vec<InstrumentRow>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct TradeMessage {
@@ -1310,6 +1303,9 @@ pub struct AccountSummary {
     /// liquidations (signed).
     #[prost(string, tag = "11")]
     pub realized_pnl: ::prost::alloc::string::String,
+    /// Referral commission earned and not yet paid; the daily payout pays it.
+    #[prost(string, tag = "12")]
+    pub referral_unclaimed_rewards: ::prost::alloc::string::String,
 }
 /// Account summary push (encrypted, per user). Emitted on the initial
 /// positions subscribe and whenever the user's collateral, positions, or
@@ -1400,41 +1396,6 @@ pub struct FundingRateUpdateMessage {
     #[prost(string, tag = "4")]
     pub last_funding_rate: ::prost::alloc::string::String,
 }
-/// Sequencer → edge: a single per-user funding payment applied during the
-/// hourly funding cycle, persisted in the edge's `funding_payments` Postgres
-/// table and surfaced in the frontend "Funding History" tab. Emitted from
-/// `apply_funding_all` results whenever funding is settled against a position.
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct FundingPaymentMessage {
-    /// User the funding payment applies to.
-    #[prost(bytes = "vec", tag = "1")]
-    pub account: ::prost::alloc::vec::Vec<u8>,
-    /// Instrument the position belongs to.
-    #[prost(uint64, tag = "2")]
-    pub symbol_id: u64,
-    /// Long or short at the time funding was applied.
-    #[prost(enumeration = "super::super::common::v1::Side", tag = "3")]
-    pub side: i32,
-    /// Position size when funding was applied (decimal string).
-    #[prost(string, tag = "4")]
-    pub size: ::prost::alloc::string::String,
-    /// Position entry price for reference (decimal string).
-    #[prost(string, tag = "5")]
-    pub entry_price: ::prost::alloc::string::String,
-    /// Signed funding payment amount in human USDC (decimal string). Negative
-    /// means the user paid funding; positive means the user received funding.
-    #[prost(string, tag = "6")]
-    pub payment: ::prost::alloc::string::String,
-    /// Hourly funding rate applied, as a decimal *fraction* (e.g. "0.0000125").
-    #[prost(string, tag = "7")]
-    pub rate: ::prost::alloc::string::String,
-    /// Wall-clock when the sequencer applied funding (ns since epoch).
-    #[prost(uint64, tag = "8")]
-    pub timestamp: u64,
-    /// Funding application time (epoch seconds) used as the displayed "Time".
-    #[prost(uint64, tag = "9")]
-    pub funding_time: u64,
-}
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct OpenInterestUpdateMessage {
     #[prost(uint64, tag = "1")]
@@ -1489,24 +1450,65 @@ pub struct BalanceAndPosition {
     #[prost(message, optional, tag = "5")]
     pub pos_data: ::core::option::Option<PositionsSnapshot>,
 }
-/// Sequencer → edge push: a single terminal-state order to persist in the
-/// edge's Postgres `order_history` table. Sent alongside the real-time
-/// `OrderUpdate` push whenever an order transitions to Filled / Cancelled /
-/// Rejected.
+/// The points one account was credited for one UTC week (weeks since the epoch,
+/// Monday-based), in micro-points (1e-6), and its total after that week: the
+/// plaintext of a `RECORD_KIND_POINTS` sealed record.
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct PointsWeekRecord {
+    #[prost(uint32, tag = "1")]
+    pub week: u32,
+    #[prost(uint64, tag = "2")]
+    pub points: u64,
+    #[prost(uint64, tag = "3")]
+    pub total: u64,
+}
+/// The content key of a sealed record, sealed to one recipient with HPKE base
+/// mode (DHKEM-X25519-HKDF-SHA256, HKDF-SHA256, AES-256-GCM), info
+/// "gdx-record/v1\0" || account || recipient kind (u32 BE), AAD as in
+/// `SealedRecord`.
 #[derive(Clone, PartialEq, ::prost::Message)]
-pub struct OrderHistoryInsertMessage {
+pub struct SealedRecipient {
+    #[prost(enumeration = "RecipientKind", tag = "1")]
+    pub kind: i32,
+    /// 32-byte HPKE encapsulated key.
+    #[prost(bytes = "vec", tag = "2")]
+    pub encapped_key: ::prost::alloc::vec::Vec<u8>,
+    /// The 32-byte content key, sealed.
+    #[prost(bytes = "vec", tag = "3")]
+    pub wrapped_key: ::prost::alloc::vec::Vec<u8>,
+}
+/// A user-private record for Edge to store. Edge can read the fields here but
+/// not the record: `ciphertext` is AES-256-GCM of the record under a random
+/// content key, with AAD "gdx-record/v1\0" || account || kind (u32 BE) ||
+/// log_offset (u64 BE) || key_version (u32 BE).
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SealedRecord {
     #[prost(bytes = "vec", tag = "1")]
     pub account: ::prost::alloc::vec::Vec<u8>,
-    #[prost(message, optional, tag = "2")]
-    pub row: ::core::option::Option<OrderHistoryRow>,
+    #[prost(enumeration = "RecordKind", tag = "2")]
+    pub kind: i32,
+    /// Input-log offset of the record's event: unique for the account and kind.
     #[prost(uint64, tag = "3")]
     pub log_offset: u64,
+    /// Event time, unix milliseconds.
+    #[prost(uint64, tag = "4")]
+    pub time_ms: u64,
+    /// The account's viewing key version that `recipients` include.
+    #[prost(uint32, tag = "5")]
+    pub key_version: u32,
+    #[prost(message, repeated, tag = "6")]
+    pub recipients: ::prost::alloc::vec::Vec<SealedRecipient>,
+    /// 12-byte AES-GCM nonce.
+    #[prost(bytes = "vec", tag = "7")]
+    pub nonce: ::prost::alloc::vec::Vec<u8>,
+    #[prost(bytes = "vec", tag = "8")]
+    pub ciphertext: ::prost::alloc::vec::Vec<u8>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct SequencerToEdgeMessage {
     #[prost(
         oneof = "sequencer_to_edge_message::Inner",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13"
+        tags = "1, 2, 3, 4, 6, 7, 8, 10, 11, 12, 13"
     )]
     pub inner: ::core::option::Option<sequencer_to_edge_message::Inner>,
 }
@@ -1524,9 +1526,6 @@ pub mod sequencer_to_edge_message {
         FundingRateUpdate(super::FundingRateUpdateMessage),
         #[prost(message, tag = "4")]
         BalanceUpdate(super::BalanceUpdateMessage),
-        /// Terminal-state order row for edge Postgres persistence.
-        #[prost(message, tag = "5")]
-        OrderHistoryInsert(super::OrderHistoryInsertMessage),
         #[prost(message, tag = "6")]
         OpenInterestUpdate(super::OpenInterestUpdateMessage),
         /// Atomic balance + positions envelope.
@@ -1535,9 +1534,6 @@ pub mod sequencer_to_edge_message {
         /// Account summary push (see AccountSummary).
         #[prost(message, tag = "8")]
         AccountSummaryUpdate(super::AccountSummaryUpdate),
-        /// Per-user hourly funding payment for the "Funding History" tab.
-        #[prost(message, tag = "9")]
-        FundingPayment(super::FundingPaymentMessage),
         /// Dedicated TP/SL lifecycle push (cancel / amend / trigger).
         #[prost(message, tag = "10")]
         TpslUpdate(super::TpslUpdate),
@@ -1546,8 +1542,9 @@ pub mod sequencer_to_edge_message {
         HealthReport(super::super::super::health::v1::HealthReport),
         #[prost(message, tag = "12")]
         LeverageSettings(super::LeverageSettings),
+        /// A user-private record for Edge to store.
         #[prost(message, tag = "13")]
-        InstrumentUpdate(super::InstrumentUpdate),
+        SealedRecord(super::SealedRecord),
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
@@ -1607,6 +1604,70 @@ impl MassQuoteLegStatus {
             "MASS_QUOTE_LEG_STATUS_OPEN" => Some(Self::Open),
             "MASS_QUOTE_LEG_STATUS_FILLED" => Some(Self::Filled),
             "MASS_QUOTE_LEG_STATUS_FAILED" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+/// What a sealed record holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum RecordKind {
+    Unspecified = 0,
+    /// An `OrderHistoryRow`: one terminal order.
+    Order = 1,
+    /// A `PointsWeekRecord`: one UTC week's points. `log_offset` is the week.
+    Points = 2,
+}
+impl RecordKind {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "RECORD_KIND_UNSPECIFIED",
+            Self::Order => "RECORD_KIND_ORDER",
+            Self::Points => "RECORD_KIND_POINTS",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "RECORD_KIND_UNSPECIFIED" => Some(Self::Unspecified),
+            "RECORD_KIND_ORDER" => Some(Self::Order),
+            "RECORD_KIND_POINTS" => Some(Self::Points),
+            _ => None,
+        }
+    }
+}
+/// Who can open a sealed record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum RecipientKind {
+    Unspecified = 0,
+    /// The account's viewing key.
+    User = 1,
+    /// An escrow key, when the venue turns escrow on.
+    Escrow = 2,
+}
+impl RecipientKind {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "RECIPIENT_KIND_UNSPECIFIED",
+            Self::User => "RECIPIENT_KIND_USER",
+            Self::Escrow => "RECIPIENT_KIND_ESCROW",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "RECIPIENT_KIND_UNSPECIFIED" => Some(Self::Unspecified),
+            "RECIPIENT_KIND_USER" => Some(Self::User),
+            "RECIPIENT_KIND_ESCROW" => Some(Self::Escrow),
             _ => None,
         }
     }

@@ -31,7 +31,7 @@ pub fn encode_encrypted_order(req: edge::EncryptedEdgeRequest) -> Vec<u8> {
 }
 
 pub fn encrypted_order_request(
-    header: edge::OrderHeader,
+    header: edge::RequestHeader,
     encrypted_body: Vec<u8>,
 ) -> edge::EncryptedEdgeRequest {
     edge::EncryptedEdgeRequest {

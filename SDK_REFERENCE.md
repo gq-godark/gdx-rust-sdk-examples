@@ -27,26 +27,18 @@ serialized as a Solana-style base58 string.
   the account in the login reply, then this value.
 - `GodarkRestClient::get_account()` is not an identity accessor. It performs an
   encrypted account-margin snapshot request and returns `AccountSummaryUpdate`.
-- `GodarkRestClient::get_me()` is not available. `/api/v1/auth/me` requires a
-  browser session cookie, and this SDK does not send one. Use
-  `client.account()` for the account you set at connect.
-
-The Rust public API does not expose a UUID-named identity compatibility alias,
-so examples should not introduce one. Protocol fields that still have
-settlement-specific legacy names are not renamed by this reference.
+- Use `client.account()` for the account you set at connect. There is no
+  profile route for API keys.
 
 ## Configuration
 
 API key-pair authentication requires:
 
 - `GODARK_API_KEY_ID`
-- `GODARK_PRIVATE_KEY`
-- `GODARK_PRIVATE_KEY`
+- `GODARK_PRIVATE_KEY` (PEM text) or `GODARK_PRIVATE_KEY_PATH`
 
-The builders also accept the corresponding values directly. A legacy
-single-token `.api_key(...)` mode exists for local/static-key setups and must
-not be combined with `api_key_id` / `private_key`. Current edges treat it
-as a browser-session token, not an API key.
+The builders also accept the corresponding values directly. There is no
+token login.
 
 Useful overrides:
 
@@ -80,8 +72,7 @@ println!("account={}", client.account().expect("account after connect"));
 ```
 
 `connect()` signs the websocket login with the Ed25519 private key
-(PKCS#8 PEM text or a path) over `{timestamp}GET/ws/v1`. A legacy
-`.api_key(...)` token is sent only when no key id is set.
+(PKCS#8 PEM text or a path) over `{timestamp}GET/ws/v1`.
 
 ### Channels
 
@@ -192,7 +183,6 @@ let account_margin = client.get_account().await?;
 | `connect()` | Requires the API key triple and an explicit account, then loads instruments. Does not call `/auth/token`. |
 | `disconnect()` | Drops the local session. There is no token to revoke. |
 | `account()` | Account supplied to the builder or `GODARK_ACCOUNT` |
-| `get_me()` | Returns an error. Browser session cookies are not implemented. |
 
 ### Encrypted REST commands
 
@@ -222,7 +212,6 @@ not expose `PlaceOrderOptions`, explicit confirmation selection, or
 | `get_order(order_id)` | Encrypted private order row for the owner |
 | `get_order_by_client_id(client_id)` | Same row, selected by the bot client id |
 | `await_terminal_status(...)` | Poll lookup until filled, cancelled, or rejected |
-| `get_leverage()` | Returns an explicit unsupported error on the current edge (`GET /api/v1/leverage` is 405); use encrypted `update_leverage()` and the WebSocket leverage stream |
 | `get_funding_rates()` | Public funding-rate snapshot |
 | `get_open_interest()` | Public open-interest snapshot |
 | `get_volume()` | Public 24-hour volume snapshot |

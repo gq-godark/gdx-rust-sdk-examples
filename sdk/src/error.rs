@@ -169,3 +169,38 @@ mod tests {
         );
     }
 }
+
+impl GodarkError {
+    /// The non-zero `code` from the edge's JSON error envelope on an HTTP error
+    /// (for example 1410 or 2003).
+    pub fn edge_code(&self) -> Option<i64> {
+        let GodarkError::Http { body, .. } = self else {
+            return None;
+        };
+        serde_json::from_str::<serde_json::Value>(body)
+            .ok()?
+            .get("code")?
+            .as_i64()
+            .filter(|c| *c != 0)
+    }
+}
+
+#[cfg(test)]
+mod edge_code_tests {
+    use super::GodarkError;
+
+    #[test]
+    fn edge_code_reads_the_envelope() {
+        let http = |body: &str| GodarkError::Http {
+            status: 400,
+            body: body.into(),
+            retry_after_ms: None,
+        };
+        assert_eq!(
+            http(r#"{"code":1410,"message":"x"}"#).edge_code(),
+            Some(1410)
+        );
+        assert_eq!(http(r#"{"code":0}"#).edge_code(), None);
+        assert_eq!(http("gateway timeout").edge_code(), None);
+    }
+}

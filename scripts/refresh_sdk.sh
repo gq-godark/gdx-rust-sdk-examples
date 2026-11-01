@@ -65,7 +65,7 @@ mkdir -p "$DEST"
 #   - examples/, tests/, scripts/, deny.toml    (SDK-internal tooling)
 #   - CHANGELOG.md, .gitignore, .gitkeep        (not relevant to consumers)
 #   - build.rs, gdx-proto/                      (consumer uses pre-generated bindings)
-#   - src/market_data.rs                        (gomarket WS surface not used by MM examples)
+#   - src/market_data.rs                        (public market-data feeds, not used by the MM examples)
 rsync -a \
   --exclude='target/' \
   --exclude='.git/' \
@@ -79,6 +79,8 @@ rsync -a \
   --exclude='.gitignore' \
   --exclude='.gitkeep' \
   --exclude='gdx-proto' \
+  --exclude='.gitmodules' \
+  --exclude='.gitlab-ci.yml' \
   --exclude='build.rs' \
   --exclude='src/market_data.rs' \
   "$SRC/" "$DEST/"

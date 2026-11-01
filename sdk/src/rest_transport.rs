@@ -171,18 +171,6 @@ impl RestTransport {
         data_clone_from_env(&v)
     }
 
-    pub async fn post_orders_encrypted(&self, signer: &RestSigner, body: Value) -> Result<Value> {
-        self.post_encrypted("/api/v1/orders", signer, body).await
-    }
-
-    /// `GET /api/v1/leverage` — returns cached per-symbol leverage settings.
-    pub async fn get_leverage(&self, signer: &RestSigner) -> Result<Value> {
-        let v = self
-            .signed_empty(reqwest::Method::GET, "/api/v1/leverage", signer)
-            .await?;
-        data_clone_from_env(&v)
-    }
-
     /// Encrypted `POST /api/v1/leverage` — update leverage setting.
     pub async fn post_leverage_encrypted(&self, signer: &RestSigner, body: Value) -> Result<Value> {
         self.post_encrypted("/api/v1/leverage", signer, body).await
@@ -198,47 +186,6 @@ impl RestTransport {
             .map_err(|e| GodarkError::Connection(format!("encode json: {e}")))?;
         self.signed_json(reqwest::Method::POST, path, signer, bytes)
             .await
-    }
-
-    pub async fn delete_orders_encrypted(
-        &self,
-        signer: &RestSigner,
-        order_id: &str,
-        body: Value,
-    ) -> Result<Value> {
-        let path = format!("/api/v1/orders/{order_id}");
-        let bytes = serde_json::to_vec(&body)
-            .map_err(|e| GodarkError::Connection(format!("encode json: {e}")))?;
-        self.signed_json(reqwest::Method::DELETE, &path, signer, bytes)
-            .await
-    }
-
-    pub async fn patch_orders_encrypted(
-        &self,
-        signer: &RestSigner,
-        order_id: &str,
-        body: Value,
-    ) -> Result<Value> {
-        let path = format!("/api/v1/orders/{order_id}");
-        let bytes = serde_json::to_vec(&body)
-            .map_err(|e| GodarkError::Connection(format!("encode json: {e}")))?;
-        self.signed_json(reqwest::Method::PATCH, &path, signer, bytes)
-            .await
-    }
-
-    /// `GET /api/v1/orders/history` — terminal rows (plaintext after edge decrypt).
-    ///
-    /// The route returns either a raw `{rows, next_cursor}` object or a docs envelope.
-    /// The signed path includes the `limit` query.
-    pub async fn get_order_history(&self, signer: &RestSigner, limit: u32) -> Result<Value> {
-        let path = format!("/api/v1/orders/history?limit={limit}");
-        let v = self
-            .signed_empty(reqwest::Method::GET, &path, signer)
-            .await?;
-        if v.get("rows").is_some() {
-            return Ok(v);
-        }
-        data_clone_from_env(&v)
     }
 
     /// Public funding rates (`GET /api/v1/market-data/funding-rates`, raw JSON array).
@@ -272,16 +219,6 @@ impl RestTransport {
             .await
             .map_err(|e| GodarkError::Connection(format!("GET volume: {e}")))?;
         parse_ok_json(r).await
-    }
-
-    async fn signed_empty(
-        &self,
-        method: reqwest::Method,
-        path_and_query: &str,
-        signer: &RestSigner,
-    ) -> Result<Value> {
-        self.dispatch_signed(method, path_and_query, signer, None)
-            .await
     }
 
     async fn signed_json(

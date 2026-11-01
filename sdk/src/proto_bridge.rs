@@ -73,9 +73,11 @@ pub fn build_place_order_proto(
     expiry_time: Option<u64>,
     correlation_id_bytes: &[u8],
     options: PlaceOrderOptions,
-    _timestamp: u64,
     decimals: InstrumentDecimals,
 ) -> Result<Vec<u8>, GodarkError> {
+    if side == Side::Unspecified {
+        return Err(GodarkError::InvalidInput("side is required".into()));
+    }
     if quantity.is_some() == options.quote_notional.is_some() {
         return Err(GodarkError::Config(
             "exactly one of quantity or options.quote_notional is required".into(),
@@ -357,6 +359,11 @@ pub fn build_mass_quote_proto(
 ) -> Result<Vec<u8>, GodarkError> {
     let mut pb_legs = Vec::with_capacity(legs.len());
     for leg in legs {
+        if leg.side == Side::Unspecified {
+            return Err(GodarkError::InvalidInput(
+                "mass quote leg side is required".into(),
+            ));
+        }
         let tif = leg.time_in_force.unwrap_or(crate::enums::TimeInForce::Gtc);
         pb_legs.push(sequencer::MassQuoteLeg {
             // 0 means "pure place" (no cancel target).
@@ -495,150 +502,28 @@ fn batch_modify_ack_from_proto(ack: sequencer::BatchModifyAck) -> crate::types::
     }
 }
 
-/// Decode a MassQuoteAck (legacy NodeResponse wrapper or direct message).
+/// Decode a MassQuoteAck.
 pub fn parse_mass_quote_ack(data: &[u8]) -> Result<crate::types::MassQuoteAck, GodarkError> {
-    let payload = expect_batch_variant(data, "mass_quote_ack")?;
-    let ack = sequencer::MassQuoteAck::decode(payload.as_slice())
+    let ack = sequencer::MassQuoteAck::decode(data)
         .map_err(|e| GodarkError::Encryption(format!("decode MassQuoteAck: {e}")))?;
     reject_whole_batch(ack.error_code, ack.reject_text.as_deref())?;
     Ok(mass_quote_ack_from_proto(ack))
 }
 
-/// Decode a BatchCancelAck (legacy NodeResponse wrapper or direct message).
+/// Decode a BatchCancelAck.
 pub fn parse_batch_cancel_ack(data: &[u8]) -> Result<crate::types::BatchCancelAck, GodarkError> {
-    let payload = expect_batch_variant(data, "batch_cancel_ack")?;
-    let ack = sequencer::BatchCancelAck::decode(payload.as_slice())
+    let ack = sequencer::BatchCancelAck::decode(data)
         .map_err(|e| GodarkError::Encryption(format!("decode BatchCancelAck: {e}")))?;
     reject_whole_batch(ack.error_code, ack.reject_text.as_deref())?;
     Ok(batch_cancel_ack_from_proto(ack))
 }
 
-/// Decode a BatchModifyAck (legacy NodeResponse wrapper or direct message).
+/// Decode a BatchModifyAck.
 pub fn parse_batch_modify_ack(data: &[u8]) -> Result<crate::types::BatchModifyAck, GodarkError> {
-    let payload = expect_batch_variant(data, "batch_modify_ack")?;
-    let ack = sequencer::BatchModifyAck::decode(payload.as_slice())
+    let ack = sequencer::BatchModifyAck::decode(data)
         .map_err(|e| GodarkError::Encryption(format!("decode BatchModifyAck: {e}")))?;
     reject_whole_batch(ack.error_code, ack.reject_text.as_deref())?;
     Ok(batch_modify_ack_from_proto(ack))
-}
-
-fn expect_batch_variant(data: &[u8], expected: &str) -> Result<Vec<u8>, GodarkError> {
-    let (variant, payload) = resolve_rest_payload(data, Some(expected));
-    if variant != expected {
-        return Err(GodarkError::Order {
-            message: format!("Expected {expected}, got {variant}"),
-            error_code: None,
-            user_message: None,
-        });
-    }
-    Ok(payload)
-}
-
-fn read_varint(data: &[u8], mut i: usize) -> Result<(u64, usize), GodarkError> {
-    let mut shift = 0u32;
-    let mut result = 0u64;
-    while i < data.len() {
-        let b = data[i];
-        i += 1;
-        result |= u64::from(b & 0x7F) << shift;
-        if b & 0x80 == 0 {
-            return Ok((result, i));
-        }
-        shift += 7;
-        if shift >= 64 {
-            return Err(GodarkError::Encryption("varint overflow".into()));
-        }
-    }
-    Err(GodarkError::Encryption("truncated varint".into()))
-}
-
-fn write_varint(mut value: u64) -> Vec<u8> {
-    let mut out = Vec::new();
-    loop {
-        let mut b = (value & 0x7F) as u8;
-        value >>= 7;
-        if value != 0 {
-            b |= 0x80;
-        }
-        out.push(b);
-        if value == 0 {
-            break;
-        }
-    }
-    out
-}
-
-fn legacy_node_response_field_num(variant: &str) -> Option<u32> {
-    match variant {
-        "ack" => Some(1),
-        "fill" => Some(2),
-        "open_orders_snapshot" => Some(3),
-        "node_ready" => Some(4),
-        "mass_quote_ack" => Some(5),
-        "batch_cancel_ack" => Some(6),
-        "batch_modify_ack" => Some(7),
-        "positions_snapshot" => Some(8),
-        "account_margin_update" => Some(9),
-        "cancel_all_ack" => Some(10),
-        "close_all_ack" => Some(11),
-        "reverse_ack" => Some(12),
-        _ => None,
-    }
-}
-
-fn legacy_node_response_field_name(field_num: u32) -> Option<&'static str> {
-    match field_num {
-        1 => Some("ack"),
-        2 => Some("fill"),
-        3 => Some("open_orders_snapshot"),
-        4 => Some("node_ready"),
-        5 => Some("mass_quote_ack"),
-        6 => Some("batch_cancel_ack"),
-        7 => Some("batch_modify_ack"),
-        8 => Some("positions_snapshot"),
-        9 => Some("account_margin_update"),
-        10 => Some("cancel_all_ack"),
-        11 => Some("close_all_ack"),
-        12 => Some("reverse_ack"),
-        _ => None,
-    }
-}
-
-pub fn wrap_legacy_node_response(variant: &str, inner: &[u8]) -> Vec<u8> {
-    let field_num = legacy_node_response_field_num(variant).expect("known legacy variant");
-    let mut out = vec![((field_num << 3) | 2) as u8];
-    out.extend(write_varint(inner.len() as u64));
-    out.extend_from_slice(inner);
-    out
-}
-
-fn unwrap_legacy_node_response(data: &[u8]) -> Option<(String, Vec<u8>)> {
-    if data.is_empty() {
-        return None;
-    }
-    let tag = data[0];
-    let wire_type = tag & 0x07;
-    let field_num = u32::from(tag >> 3);
-    let variant = legacy_node_response_field_name(field_num)?.to_string();
-    if wire_type != 2 {
-        return None;
-    }
-    let (length, i) = read_varint(data, 1).ok()?;
-    let end = i + length as usize;
-    if end != data.len() {
-        return None;
-    }
-    Some((variant, data[i..end].to_vec()))
-}
-
-fn resolve_rest_payload(data: &[u8], expected: Option<&str>) -> (String, Vec<u8>) {
-    if let Some((variant, inner)) = unwrap_legacy_node_response(data) {
-        return (variant, inner);
-    }
-    if let Some(variant) = expected {
-        return (variant.to_string(), data.to_vec());
-    }
-    ("ack".to_string(), data.to_vec())
 }
 
 fn decode_node_response_variant(
@@ -649,17 +534,6 @@ fn decode_node_response_variant(
         "ack" => {
             let ack = sequencer::AckMessage::decode(payload)?;
             Ok(ack_from_proto(ack))
-        }
-        "fill" => {
-            let fill = sequencer::TradeMessage::decode(payload)?;
-            Ok(NodeResponseKind::Fill {
-                trade_id: fill.trade_id,
-                taker_order_id: fill.taker_order_id,
-                maker_order_id: fill.maker_order_id,
-                symbol_id: fill.symbol_id,
-                timestamp: fill.timestamp,
-                correlation_id: fill.correlation_id,
-            })
         }
         "open_orders_snapshot" => {
             let s = sequencer::OpenOrdersSnapshot::decode(payload)?;
@@ -726,7 +600,6 @@ fn decode_node_response_variant(
                 order: reply.order.map(|row| Box::new(parse_order_row(row))),
             })
         }
-        "node_ready" => Ok(NodeResponseKind::Unknown),
         _ => Ok(NodeResponseKind::Unknown),
     }
 }
@@ -775,25 +648,29 @@ fn ack_from_proto(ack: sequencer::AckMessage) -> NodeResponseKind {
     }
 }
 
-pub fn build_order_header_aad(
+/// Cleartext `RequestHeader` for one encrypted request. The edge reads only
+/// these fields; `symbol_id` is the partition key and is `None` for
+/// account-lane requests (see `header_symbol_for`). `conn_id`
+/// is 0 on REST.
+#[allow(clippy::too_many_arguments)]
+pub fn build_request_header(
     account: &[u8],
-    symbol_id: u64,
     request_type: &str,
+    symbol_id: Option<u64>,
     nonce: u64,
     body_length: u32,
     correlation_id: &[u8],
     conn_id: u64,
-) -> Vec<u8> {
-    let header = edge::OrderHeader {
+) -> Result<edge::RequestHeader, GodarkError> {
+    Ok(edge::RequestHeader {
         account: account.to_vec(),
-        symbol_id,
+        symbol_id: crate::enums::header_symbol_for(request_type, symbol_id)?,
         request_type: enums::request_type_to_proto(request_type),
         nonce,
         body_length,
         correlation_id: correlation_id.to_vec(),
         conn_id,
-    };
-    header.encode_to_vec()
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -836,15 +713,6 @@ pub enum NodeResponseKind {
         correlation_id: Vec<u8>,
         order_status: Option<OrderStatus>,
     },
-    Fill {
-        trade_id: u64,
-        taker_order_id: u64,
-        maker_order_id: u64,
-        symbol_id: u64,
-        timestamp: u64,
-        correlation_id: Vec<u8>,
-    },
-    Signing,
     OpenOrdersSnapshot(OpenOrdersSnapshot),
     PositionsSnapshot(PositionsSnapshot),
     AccountMarginUpdate(AccountSummaryUpdate),
@@ -885,13 +753,7 @@ pub(crate) fn peek_body_correlation(data: &[u8], expected: Option<&str>) -> Opti
             normalized
         }
     });
-    let (variant, payload) = resolve_rest_payload(data, expected.as_deref());
-    decode_body_correlation(&variant, &payload).or_else(|| {
-        expected
-            .as_deref()
-            .filter(|name| *name != variant)
-            .and_then(|name| decode_body_correlation(name, data))
-    })
+    decode_body_correlation(expected.as_deref().unwrap_or("ack"), data)
 }
 
 fn decode_body_correlation(variant: &str, payload: &[u8]) -> Option<Vec<u8>> {
@@ -919,7 +781,7 @@ pub fn parse_node_response(data: &[u8]) -> Result<NodeResponseKind, GodarkError>
     parse_node_response_with_expected(data, Some("ack"))
 }
 
-/// Decode REST snapshot/ack plaintext using the JSON ``message_type`` hint.
+/// Decode reply plaintext by the `message_type` the edge reported for it.
 pub fn parse_node_response_with_expected(
     data: &[u8],
     expected: Option<&str>,
@@ -932,18 +794,7 @@ pub fn parse_node_response_with_expected(
             s
         }
     });
-    let (variant, payload) = resolve_rest_payload(data, expected.as_deref());
-    let first = decode_node_response_variant(&variant, &payload);
-    if first.is_err() {
-        if let Some(exp) = expected.as_deref() {
-            if exp != variant {
-                if let Ok(kind) = decode_node_response_variant(exp, data) {
-                    return Ok(kind);
-                }
-            }
-        }
-    }
-    first
+    decode_node_response_variant(expected.as_deref().unwrap_or("ack"), data)
 }
 
 const ORDER_NOT_FOUND: u32 = 2003;
@@ -1153,8 +1004,6 @@ pub enum EdgeMessage {
     OrderUpdate(OrderUpdate),
     PositionsSnapshot(PositionsSnapshot),
     SystemHealth(SystemHealthUpdate),
-    BalanceUpdate(BalanceUpdate),
-    FundingRateUpdate(FundingRateUpdate),
     AccountMarginUpdate(AccountSummaryUpdate),
     BalanceAndPosition {
         balance: Option<BalanceUpdate>,
@@ -1257,15 +1106,6 @@ pub fn parse_balance_update(
     })
 }
 
-pub fn parse_funding_rate_update(msg: sequencer::FundingRateUpdateMessage) -> FundingRateUpdate {
-    FundingRateUpdate {
-        symbol_id: msg.symbol_id,
-        funding_rate: msg.funding_rate.clone(),
-        timestamp: msg.timestamp,
-        last_funding_rate: msg.last_funding_rate.clone(),
-    }
-}
-
 pub fn parse_funding_rate_snapshot_json(val: &serde_json::Value) -> Vec<FundingRateUpdate> {
     if val.get("type").and_then(|v| v.as_str()) != Some("funding_rate_snapshot") {
         return vec![];
@@ -1364,14 +1204,6 @@ pub fn parse_sequencer_to_edge_message(
         "system_health" | "health_report" => {
             let h = health::HealthReport::decode(data)?;
             Ok(EdgeMessage::SystemHealth(parse_system_health(h)))
-        }
-        "balance_update" => {
-            let b = sequencer::BalanceUpdateMessage::decode(data)?;
-            Ok(EdgeMessage::BalanceUpdate(parse_balance_update(b)?))
-        }
-        "funding_rate_update" => {
-            let f = sequencer::FundingRateUpdateMessage::decode(data)?;
-            Ok(EdgeMessage::FundingRateUpdate(parse_funding_rate_update(f)))
         }
         "account_summary_update" | "account_margin_update" | "account_update" => {
             let a = sequencer::AccountSummaryUpdate::decode(data)?;
@@ -1524,6 +1356,7 @@ mod tests {
     #[test]
     fn triggered_status_and_child_id_decode() {
         let reply = sequencer::GetOrderReply {
+            decimal_places: 2,
             correlation_id: u128::from_be_bytes(TEST_CORR).to_le_bytes().to_vec(),
             order: Some(sequencer::OrderRow {
                 order_id: 50,
@@ -1555,6 +1388,7 @@ mod tests {
             ..Default::default()
         };
         let reply = sequencer::GetOrderReply {
+            decimal_places: 2,
             correlation_id: u128::from_be_bytes(TEST_CORR).to_le_bytes().to_vec(),
             order: Some(untriggered),
         };
@@ -1565,6 +1399,7 @@ mod tests {
     #[test]
     fn order_id_zero_is_valid_only_on_a_rejected_row() {
         let reply = |status: OrderStatus| sequencer::GetOrderReply {
+            decimal_places: 2,
             correlation_id: u128::from_be_bytes(TEST_CORR).to_le_bytes().to_vec(),
             order: Some(sequencer::OrderRow {
                 order_id: 0,
@@ -1665,7 +1500,6 @@ mod tests {
             Some(999),
             &TEST_CORR,
             PlaceOrderOptions::default(),
-            1_234_567_890,
             TEST_DECIMALS,
         )
         .expect("build");
@@ -1725,7 +1559,6 @@ mod tests {
             None,
             &TEST_CORR,
             options,
-            0,
             TEST_DECIMALS,
         )
         .expect("build");
@@ -1758,7 +1591,6 @@ mod tests {
             None,
             &TEST_CORR,
             options,
-            0,
             TEST_DECIMALS,
         )
         .expect("build");
@@ -1779,6 +1611,7 @@ mod tests {
         assert!(build_get_order_proto(&TEST_ACCOUNT, 0, None, &TEST_CORR).is_err());
 
         let reply = sequencer::GetOrderReply {
+            decimal_places: 2,
             correlation_id: u128::from_be_bytes(TEST_CORR).to_le_bytes().to_vec(),
             order: Some(sequencer::OrderRow {
                 order_id: 99,
@@ -1824,6 +1657,7 @@ mod tests {
         assert!(row.reduce_only);
 
         let missing = sequencer::GetOrderReply {
+            decimal_places: 2,
             correlation_id: Vec::new(),
             order: None,
         };
@@ -1878,7 +1712,6 @@ mod tests {
             None,
             &TEST_CORR,
             options,
-            0,
             TEST_DECIMALS,
         )
         .expect("build");
@@ -1904,7 +1737,6 @@ mod tests {
             None,
             &TEST_CORR,
             PlaceOrderOptions::default(),
-            0,
             TEST_DECIMALS,
         )
         .expect("build");
@@ -1930,7 +1762,6 @@ mod tests {
             None,
             &TEST_CORR,
             options,
-            0,
             TEST_DECIMALS,
         )
         .expect("build");
@@ -1954,7 +1785,6 @@ mod tests {
             None,
             &TEST_CORR,
             PlaceOrderOptions::default(),
-            0,
             TEST_DECIMALS,
         )
         .expect("base-sized place");
@@ -1981,7 +1811,6 @@ mod tests {
             None,
             &TEST_CORR,
             options.clone(),
-            0,
             TEST_DECIMALS,
         )
         .expect("quote-sized place");
@@ -2003,7 +1832,6 @@ mod tests {
             None,
             &TEST_CORR,
             options.clone(),
-            0,
             TEST_DECIMALS,
         );
         assert!(both.unwrap_err().to_string().contains("exactly one"));
@@ -2021,7 +1849,6 @@ mod tests {
             None,
             &TEST_CORR,
             PlaceOrderOptions::default(),
-            0,
             TEST_DECIMALS,
         );
         assert!(neither.unwrap_err().to_string().contains("exactly one"));
@@ -2039,7 +1866,6 @@ mod tests {
             None,
             &TEST_CORR,
             options,
-            0,
             TEST_DECIMALS,
         );
         assert!(aon_quote.unwrap_err().to_string().contains("aon requires"));
@@ -2089,7 +1915,6 @@ mod tests {
                 None,
                 &TEST_CORR,
                 PlaceOrderOptions::default(),
-                0,
                 tight,
             )
             .expect_err(label);
@@ -2119,7 +1944,6 @@ mod tests {
             None,
             &TEST_CORR,
             bad_opts,
-            0,
             tight,
         )
         .is_err());
@@ -2206,25 +2030,7 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_cancel_all_ack_roundtrip() {
-        let ack = sequencer::CancelAllAck {
-            node_id: 1,
-            sequence: 99,
-            correlation_id: vec![],
-            error_code: None,
-            reject_text: None,
-            cancelled: 2,
-            cancelled_order_ids: vec![10, 20],
-        };
-        let wire = wrap_legacy_node_response("cancel_all_ack", &ack.encode_to_vec());
-        let parsed = parse_count_ack(&wire, "cancel_all_ack").expect("parse");
-        assert_eq!(parsed.sequence, "99");
-        assert_eq!(parsed.count, 2);
-        assert_eq!(parsed.order_ids, vec!["10".to_string(), "20".to_string()]);
-    }
-
-    #[test]
-    fn test_parse_cancel_all_ack_direct_hotpath() {
+    fn test_parse_cancel_all_ack() {
         let ack = sequencer::CancelAllAck {
             node_id: 1,
             sequence: 42,
@@ -2235,28 +2041,9 @@ mod tests {
             cancelled_order_ids: vec![7],
         };
         let wire = ack.encode_to_vec();
-        let parsed = parse_count_ack(&wire, "cancel_all_ack").expect("parse direct hotpath");
+        let parsed = parse_count_ack(&wire, "cancel_all_ack").expect("parse");
         assert_eq!(parsed.sequence, "42");
         assert_eq!(parsed.count, 1);
-    }
-
-    #[test]
-    fn test_parse_count_ack_legacy_rejection_ack() {
-        let ack = sequencer::AckMessage {
-            sequence: 42,
-            order_id: 0,
-            correlation_id: vec![9u8; 16],
-            reject_text: Some("no open orders".into()),
-            rest_error_code: None,
-            ack_outcome: Some(sequencer::AckOutcomeWire {
-                kind: sequencer::AckOutcomeKind::SystemFailed as i32,
-                business_error_code: Some(1234),
-                ..Default::default()
-            }),
-        };
-        let wire = wrap_legacy_node_response("ack", &ack.encode_to_vec());
-        let err = parse_count_ack(&wire, "cancel_all_ack").expect_err("rejection");
-        assert!(err.to_string().contains("1234") || err.to_string().contains("no open orders"));
     }
 
     #[test]
@@ -2532,7 +2319,7 @@ mod tests {
                 },
             ],
         };
-        let wire = wrap_legacy_node_response("mass_quote_ack", &ack.encode_to_vec());
+        let wire = ack.encode_to_vec();
         let parsed = parse_mass_quote_ack(&wire).expect("parse");
         assert!(!parsed.success);
         assert_eq!(parsed.sequence, "99");
@@ -2598,7 +2385,7 @@ mod tests {
                 },
             ],
         };
-        let wire = wrap_legacy_node_response("batch_cancel_ack", &ack.encode_to_vec());
+        let wire = ack.encode_to_vec();
         let parsed = parse_batch_cancel_ack(&wire).expect("parse");
         assert!(!parsed.success);
         assert_eq!(parsed.results[0].order_id, "11");
@@ -2621,7 +2408,7 @@ mod tests {
                 error_code: None,
             }],
         };
-        let wire = wrap_legacy_node_response("batch_modify_ack", &ack.encode_to_vec());
+        let wire = ack.encode_to_vec();
         let parsed = parse_batch_modify_ack(&wire).expect("parse");
         assert!(parsed.success);
         assert_eq!(parsed.sequence, "7");
@@ -2629,11 +2416,60 @@ mod tests {
         assert!(parsed.results[0].modified);
     }
 
+    fn header(
+        request_type: &str,
+        symbol_id: Option<u64>,
+    ) -> Result<edge::RequestHeader, GodarkError> {
+        build_request_header(
+            &TEST_ACCOUNT,
+            request_type,
+            symbol_id,
+            7,
+            400,
+            &TEST_CORR,
+            9,
+        )
+    }
+
     #[test]
-    fn test_build_order_header_aad_deterministic() {
-        let a = build_order_header_aad(&TEST_ACCOUNT, 2, "place", 3, 400, b"", 7);
-        let b = build_order_header_aad(&TEST_ACCOUNT, 2, "place", 3, 400, b"", 7);
-        assert_eq!(a, b);
+    fn test_request_header_partition_per_request_type() {
+        for book in [
+            "place",
+            "cancel",
+            "modify",
+            "batch_cancel",
+            "reverse",
+            "mass_quote",
+        ] {
+            assert_eq!(header(book, Some(3)).unwrap().symbol_id, Some(3), "{book}");
+            assert!(header(book, None).is_err(), "{book} needs a market");
+        }
+        for account in [
+            "get_order",
+            "get_open_orders",
+            "get_positions",
+            "get_account",
+            "set_referrer",
+        ] {
+            assert_eq!(header(account, None).unwrap().symbol_id, None, "{account}");
+            assert!(
+                header(account, Some(3)).is_err(),
+                "{account} names no market"
+            );
+        }
+        for either in ["cancel_all", "close_all"] {
+            assert_eq!(header(either, None).unwrap().symbol_id, None);
+            assert_eq!(header(either, Some(2)).unwrap().symbol_id, Some(2));
+        }
+        assert!(header("place", Some(0)).is_err());
+        assert!(header("no_such_type", None).is_err());
+    }
+
+    #[test]
+    fn test_request_header_aad_is_deterministic_and_binds_symbol() {
+        let a = header("place", Some(3)).unwrap().encode_to_vec();
+        assert_eq!(a, header("place", Some(3)).unwrap().encode_to_vec());
+        assert_ne!(a, header("place", Some(2)).unwrap().encode_to_vec());
     }
 
     #[test]
@@ -2660,7 +2496,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        let bytes = wrap_legacy_node_response("ack", &ack.encode_to_vec());
+        let bytes = ack.encode_to_vec();
         match parse_node_response(&bytes).expect("parse") {
             NodeResponseKind::Ack {
                 sequence,
@@ -2730,9 +2566,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        match parse_node_response(&wrap_legacy_node_response("ack", &ack.encode_to_vec()))
-            .expect("parse")
-        {
+        match parse_node_response(&ack.encode_to_vec()).expect("parse") {
             NodeResponseKind::Ack {
                 success,
                 error_code,
@@ -2744,41 +2578,6 @@ mod tests {
                 assert_eq!(reject_text.as_deref(), Some("price too far from mark"));
             }
             other => panic!("expected Ack, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn test_parse_node_response_fill() {
-        let trade = sequencer::TradeMessage {
-            trade_id: 100,
-            taker_order_id: 200,
-            maker_order_id: 300,
-            symbol_id: 500,
-            price: 0,
-            quantity: 0,
-            timestamp: 9_999,
-            taker_side: Side::Sell.to_proto(),
-            correlation_id: vec![1, 2],
-            maker_remaining_qty: None,
-        };
-        let bytes = wrap_legacy_node_response("fill", &trade.encode_to_vec());
-        match parse_node_response(&bytes).expect("parse") {
-            NodeResponseKind::Fill {
-                trade_id,
-                taker_order_id,
-                maker_order_id,
-                symbol_id,
-                timestamp,
-                correlation_id,
-            } => {
-                assert_eq!(trade_id, 100);
-                assert_eq!(taker_order_id, 200);
-                assert_eq!(maker_order_id, 300);
-                assert_eq!(symbol_id, 500);
-                assert_eq!(timestamp, 9_999);
-                assert_eq!(correlation_id, vec![1, 2]);
-            }
-            other => panic!("expected Fill, got {:?}", other),
         }
     }
 
@@ -2965,49 +2764,6 @@ mod tests {
                 assert_eq!(p.rows[0].mark_price.as_deref(), Some("85100"));
             }
             other => panic!("expected PositionsSnapshot, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn test_parse_balance_update_round_trip() {
-        let bal = sequencer::BalanceUpdateMessage {
-            account: TEST_ACCOUNT.to_vec(),
-            balance_raw: 123_456_789,
-            timestamp: 1_700_000_002,
-            balance: "123.456789".to_string(),
-            signed_balance_8dp: 0,
-            free_collateral_8dp: 0,
-        };
-        match parse_sequencer_to_edge_message(&bal.encode_to_vec(), "balance_update")
-            .expect("parse")
-        {
-            EdgeMessage::BalanceUpdate(b) => {
-                assert_eq!(b.account, AccountId::from_bytes(TEST_ACCOUNT));
-                assert_eq!(b.balance_raw, 123_456_789);
-                assert_eq!(b.timestamp, 1_700_000_002);
-            }
-            other => panic!("expected BalanceUpdate, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn test_parse_funding_rate_update_round_trip() {
-        let f = sequencer::FundingRateUpdateMessage {
-            symbol_id: 1,
-            funding_rate: "0.0001".to_string(),
-            last_funding_rate: "0.0002".to_string(),
-            timestamp: 1_700_000_004,
-        };
-        match parse_sequencer_to_edge_message(&f.encode_to_vec(), "funding_rate_update")
-            .expect("parse")
-        {
-            EdgeMessage::FundingRateUpdate(u) => {
-                assert_eq!(u.symbol_id, 1);
-                assert_eq!(u.funding_rate, "0.0001");
-                assert_eq!(u.last_funding_rate, "0.0002");
-                assert_eq!(u.timestamp, 1_700_000_004);
-            }
-            other => panic!("expected FundingRateUpdate, got {other:?}"),
         }
     }
 

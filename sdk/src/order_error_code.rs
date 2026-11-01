@@ -148,7 +148,7 @@ mod tests {
 
     #[test]
     fn retail_trade_catalog_omits_frozen_mpc_era_codes() {
-        assert_eq!(ORDER_ERROR_CODES.len(), 40);
+        assert_eq!(ORDER_ERROR_CODES.len(), 44);
         for code in [1001, 1006, 3001, 3013] {
             assert!(
                 find(code).is_none(),

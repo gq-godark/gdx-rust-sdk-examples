@@ -24,11 +24,8 @@ serialized as a Solana-style base58 string.
   account in the login reply, then this value.
 - `GodarkRestClient::get_account()` returns an encrypted account-margin
   snapshot; it is not the identity accessor.
-- `GodarkRestClient::get_me()` is not available. `/api/v1/auth/me` requires a
-  browser session cookie, and this SDK does not send one. Use `account()`.
-
-The Rust API has no UUID-named identity alias. Protocol fields that retain
-settlement-specific legacy names are unchanged.
+- Use `account()` for the account you set at connect. There is no profile
+  route for API keys.
 
 ## Configuration
 
@@ -153,7 +150,6 @@ Authentication and identity:
   explicit account. It does not call `/auth/token`. `disconnect` drops the
   local session; there is no token to revoke.
 - `account()` — account supplied to the builder or `GODARK_ACCOUNT`
-- `get_me()` — returns an error. Browser session cookies are not implemented.
 
 Encrypted REST methods:
 
@@ -175,9 +171,8 @@ REST reads:
 
 - `get_order(order_id)` and `get_order_by_client_id(client_id)` return the owner's encrypted private order row.
 - `await_terminal_status(...)` polls until filled, cancelled, or rejected.
-- `get_leverage()` reports that the current edge has no leverage-read route
-  (`GET /api/v1/leverage` is 405). Use encrypted `update_leverage()` and the
-  WebSocket leverage stream.
+- Read leverage from the WebSocket leverage stream; `update_leverage()` sets it
+  (encrypted `POST /api/v1/leverage`).
 - `get_funding_rates()`, `get_open_interest()`, and `get_volume()` return
   public `serde_json::Value` snapshots.
 

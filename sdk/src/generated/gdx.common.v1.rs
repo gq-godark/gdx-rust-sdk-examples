@@ -480,6 +480,8 @@ pub enum RequestType {
     Reverse = 18,
     /// Control-plane get-by-id. Same hop as GetAccount.
     GetOrder = 19,
+    /// Link the session account to its referrer, once, before its first fill.
+    SetReferrer = 20,
 }
 impl RequestType {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -508,6 +510,7 @@ impl RequestType {
             Self::CloseAll => "REQUEST_TYPE_CLOSE_ALL",
             Self::Reverse => "REQUEST_TYPE_REVERSE",
             Self::GetOrder => "REQUEST_TYPE_GET_ORDER",
+            Self::SetReferrer => "REQUEST_TYPE_SET_REFERRER",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -533,6 +536,7 @@ impl RequestType {
             "REQUEST_TYPE_CLOSE_ALL" => Some(Self::CloseAll),
             "REQUEST_TYPE_REVERSE" => Some(Self::Reverse),
             "REQUEST_TYPE_GET_ORDER" => Some(Self::GetOrder),
+            "REQUEST_TYPE_SET_REFERRER" => Some(Self::SetReferrer),
             _ => None,
         }
     }
@@ -642,6 +646,8 @@ pub enum CancelReason {
     ReduceOnly = 9,
     StpExpireTaker = 10,
     StpCancelResting = 11,
+    /// The taker's minimum fill size could not be met by the rest of the book.
+    MinFillRemainder = 12,
 }
 impl CancelReason {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -662,6 +668,7 @@ impl CancelReason {
             Self::ReduceOnly => "CANCEL_REASON_REDUCE_ONLY",
             Self::StpExpireTaker => "CANCEL_REASON_STP_EXPIRE_TAKER",
             Self::StpCancelResting => "CANCEL_REASON_STP_CANCEL_RESTING",
+            Self::MinFillRemainder => "CANCEL_REASON_MIN_FILL_REMAINDER",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -679,6 +686,7 @@ impl CancelReason {
             "CANCEL_REASON_REDUCE_ONLY" => Some(Self::ReduceOnly),
             "CANCEL_REASON_STP_EXPIRE_TAKER" => Some(Self::StpExpireTaker),
             "CANCEL_REASON_STP_CANCEL_RESTING" => Some(Self::StpCancelResting),
+            "CANCEL_REASON_MIN_FILL_REMAINDER" => Some(Self::MinFillRemainder),
             _ => None,
         }
     }
@@ -694,6 +702,8 @@ pub enum CloseReason {
     StopLoss = 3,
     Adl = 4,
     Liquidation = 5,
+    /// Venue force-close of a market that wound down.
+    WindDown = 6,
 }
 impl CloseReason {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -708,6 +718,7 @@ impl CloseReason {
             Self::StopLoss => "CLOSE_REASON_STOP_LOSS",
             Self::Adl => "CLOSE_REASON_ADL",
             Self::Liquidation => "CLOSE_REASON_LIQUIDATION",
+            Self::WindDown => "CLOSE_REASON_WIND_DOWN",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -719,6 +730,7 @@ impl CloseReason {
             "CLOSE_REASON_STOP_LOSS" => Some(Self::StopLoss),
             "CLOSE_REASON_ADL" => Some(Self::Adl),
             "CLOSE_REASON_LIQUIDATION" => Some(Self::Liquidation),
+            "CLOSE_REASON_WIND_DOWN" => Some(Self::WindDown),
             _ => None,
         }
     }
@@ -763,6 +775,17 @@ pub enum OrderErrorCode {
     ReduceOnlyMode = 2038,
     /// The order would trade an isolated position past its bankruptcy price.
     PriceBeyondBankruptcy = 2039,
+    /// The account holds its maximum of client-id orders and every one is still
+    /// inside the minimum retention. Final: retry after the oldest one ages out.
+    ClientIdLimitExceeded = 2040,
+    /// The account cannot be a referee: a protocol, excluded or contracted account.
+    ReferralIneligible = 2041,
+    /// The account already has a referrer. A link is for life.
+    ReferralAlreadyLinked = 2042,
+    /// The account has traded. A link must come before the first fill.
+    ReferralAfterFirstFill = 2043,
+    /// The referrer is the account itself, or an account that cannot refer.
+    ReferralInvalidReferrer = 2044,
     SessionExpired = 3008,
     E2eDecryptionFailed = 3009,
     SequencerBusy = 3011,
@@ -829,6 +852,11 @@ impl OrderErrorCode {
             Self::ReverseNoPosition => "ORDER_ERROR_CODE_REVERSE_NO_POSITION",
             Self::ReduceOnlyMode => "ORDER_ERROR_CODE_REDUCE_ONLY_MODE",
             Self::PriceBeyondBankruptcy => "ORDER_ERROR_CODE_PRICE_BEYOND_BANKRUPTCY",
+            Self::ClientIdLimitExceeded => "ORDER_ERROR_CODE_CLIENT_ID_LIMIT_EXCEEDED",
+            Self::ReferralIneligible => "ORDER_ERROR_CODE_REFERRAL_INELIGIBLE",
+            Self::ReferralAlreadyLinked => "ORDER_ERROR_CODE_REFERRAL_ALREADY_LINKED",
+            Self::ReferralAfterFirstFill => "ORDER_ERROR_CODE_REFERRAL_AFTER_FIRST_FILL",
+            Self::ReferralInvalidReferrer => "ORDER_ERROR_CODE_REFERRAL_INVALID_REFERRER",
             Self::SessionExpired => "ORDER_ERROR_CODE_SESSION_EXPIRED",
             Self::E2eDecryptionFailed => "ORDER_ERROR_CODE_E2E_DECRYPTION_FAILED",
             Self::SequencerBusy => "ORDER_ERROR_CODE_SEQUENCER_BUSY",
@@ -910,6 +938,19 @@ impl OrderErrorCode {
             "ORDER_ERROR_CODE_REDUCE_ONLY_MODE" => Some(Self::ReduceOnlyMode),
             "ORDER_ERROR_CODE_PRICE_BEYOND_BANKRUPTCY" => {
                 Some(Self::PriceBeyondBankruptcy)
+            }
+            "ORDER_ERROR_CODE_CLIENT_ID_LIMIT_EXCEEDED" => {
+                Some(Self::ClientIdLimitExceeded)
+            }
+            "ORDER_ERROR_CODE_REFERRAL_INELIGIBLE" => Some(Self::ReferralIneligible),
+            "ORDER_ERROR_CODE_REFERRAL_ALREADY_LINKED" => {
+                Some(Self::ReferralAlreadyLinked)
+            }
+            "ORDER_ERROR_CODE_REFERRAL_AFTER_FIRST_FILL" => {
+                Some(Self::ReferralAfterFirstFill)
+            }
+            "ORDER_ERROR_CODE_REFERRAL_INVALID_REFERRER" => {
+                Some(Self::ReferralInvalidReferrer)
             }
             "ORDER_ERROR_CODE_SESSION_EXPIRED" => Some(Self::SessionExpired),
             "ORDER_ERROR_CODE_E2E_DECRYPTION_FAILED" => Some(Self::E2eDecryptionFailed),

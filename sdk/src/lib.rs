@@ -76,7 +76,7 @@ pub use types::{
     AccountId, AccountMarginSummary, AccountMarginUpdate, AccountSummary, AccountSummaryUpdate,
     BalanceUpdate, BatchCancelAck, BatchCancelLegResult, BatchModifyAck, BatchModifyLegInput,
     BatchModifyLegResult, Confirmation, CountAck, FundingRateUpdate, LeverageSetting,
-    LeverageSettings, MassQuoteAck, MassQuoteLegInput, MassQuoteLegResult, MeProfile, OpenOrderRow,
+    LeverageSettings, MassQuoteAck, MassQuoteLegInput, MassQuoteLegResult, OpenOrderRow,
     OpenOrdersSnapshot, OrderAck, OrderRow, OrderUpdate, PlaceOrderOptions, PositionRow,
     PositionsSnapshot, PositionsSnapshotSource, ReconnectEvent, SystemHealthUpdate, TpslAck,
 };

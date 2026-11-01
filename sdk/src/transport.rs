@@ -193,11 +193,8 @@ fn normalize_inbound_value(val: &Value) -> Value {
         }
         _ => {
             if let Some(d) = data.and_then(|v| v.as_object()) {
-                if d.get("event").and_then(|v| v.as_str()) == Some("rekey_required") {
-                    return serde_json::json!({
-                        "type": "rekey_required",
-                        "session_id": d.get("session_id")
-                    });
+                if d.get("event").and_then(|v| v.as_str()) == Some("session_invalidated") {
+                    return serde_json::json!({ "type": "session_invalidated" });
                 }
                 if d.get("message_type").is_some()
                     && (d.contains_key("ciphertext") || d.contains_key("encrypted_body"))
@@ -258,7 +255,8 @@ fn edge_ping_reply(val: &Value) -> Option<Message> {
 #[derive(Debug)]
 pub enum TransportEvent {
     AuthResult(Value),
-    RekeyRequired(Value),
+    /// The edge dropped this connection's HPKE session (sequencer failover).
+    SessionInvalidated(Value),
     OrderUpdate(Value),
     /// Cleartext `open_orders_snapshot` (orders-channel hydrate and later replaces).
     OpenOrdersSnapshot(Value),
@@ -556,15 +554,6 @@ impl EdgeTransport {
         self.authenticate_payload(payload).await
     }
 
-    pub async fn authenticate(&self, token: &str) -> Result<Value, GodarkError> {
-        let payload = serde_json::json!({
-            "id": Uuid::new_v4().to_string(),
-            "op": "login",
-            "args": { "token": token }
-        });
-        self.authenticate_payload(payload).await
-    }
-
     async fn authenticate_payload(&self, payload: Value) -> Result<Value, GodarkError> {
         let (tx, rx) = oneshot::channel();
         let cmd = PendingCommand { tx };
@@ -741,14 +730,10 @@ impl EdgeTransport {
                     let _ = event_tx.send(TransportEvent::AuthResult(val.clone())).await;
                 }
             }
-            "rekey_required" => {
+            // The edge's sequencer link moved; this connection's HPKE session is gone.
+            "session_invalidated" => {
                 let _ = event_tx
-                    .send(TransportEvent::RekeyRequired(val.clone()))
-                    .await;
-            }
-            "order_update" => {
-                let _ = event_tx
-                    .send(TransportEvent::OrderUpdate(val.clone()))
+                    .send(TransportEvent::SessionInvalidated(val.clone()))
                     .await;
             }
             // Edge auto-fetches open orders on `orders` subscribe and pushes a
@@ -1031,13 +1016,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_dispatch_rekey_required_sends_event() {
+    async fn test_dispatch_session_invalidated_sends_event() {
         let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(16);
         let mut pending_cmd = None;
         let mut pending_session = None;
         let pending_sub = make_sub_slot(None);
 
-        let val = json!({"type":"rekey_required"});
+        let val = json!({"type":"session_invalidated"});
         EdgeTransport::dispatch(
             &val,
             &event_tx,
@@ -1048,13 +1033,13 @@ mod tests {
         .await;
 
         match event_rx.recv().await {
-            Some(TransportEvent::RekeyRequired(v)) => assert_eq!(v, val),
-            other => panic!("expected RekeyRequired, got {other:?}"),
+            Some(TransportEvent::SessionInvalidated(v)) => assert_eq!(v, val),
+            other => panic!("expected SessionInvalidated, got {other:?}"),
         }
     }
 
     #[tokio::test]
-    async fn test_dispatch_order_update_sends_event() {
+    async fn test_dispatch_ignores_plaintext_order_update() {
         let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(16);
         let mut pending_cmd = None;
         let mut pending_session = None;
@@ -1070,10 +1055,8 @@ mod tests {
         )
         .await;
 
-        match event_rx.recv().await {
-            Some(TransportEvent::OrderUpdate(v)) => assert_eq!(v, val),
-            other => panic!("expected OrderUpdate, got {other:?}"),
-        }
+        // Order updates arrive encrypted; a plaintext one is not surfaced.
+        assert!(event_rx.try_recv().is_err());
     }
 
     #[tokio::test]

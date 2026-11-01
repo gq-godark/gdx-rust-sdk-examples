@@ -28,8 +28,6 @@ pub struct OracleSignal {
     pub healthy: bool,
     #[prost(uint32, tag = "2")]
     pub symbol_id: u32,
-    #[prost(uint64, tag = "3")]
-    pub staleness_ms: u64,
 }
 #[derive(Clone, Copy, PartialEq, ::prost::Message)]
 pub struct TransportSignal {
@@ -85,8 +83,9 @@ pub struct HealthSignals {
     pub precompute: ::core::option::Option<PrecomputeSignal>,
     #[prost(message, optional, tag = "2")]
     pub fanout: ::core::option::Option<FanoutSignal>,
-    #[prost(message, optional, tag = "3")]
-    pub oracle: ::core::option::Option<OracleSignal>,
+    /// One entry per symbol.
+    #[prost(message, repeated, tag = "3")]
+    pub oracles: ::prost::alloc::vec::Vec<OracleSignal>,
     #[prost(message, optional, tag = "4")]
     pub transport: ::core::option::Option<TransportSignal>,
     #[prost(message, optional, tag = "5")]

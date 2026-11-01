@@ -16,7 +16,6 @@ use uuid::Uuid;
 use crate::config::{self, GodarkConfig, GodarkConfigBuilder};
 use crate::enums::{CancelReason, OrderStatus, OrderType, OrderUpdateType, Side, TimeInForce};
 use crate::error::GodarkError;
-use crate::generated::edge::v1 as edge;
 use crate::hpke::parse_pinned_static_public_key;
 use crate::order_recovery;
 use crate::proto_bridge::{self, EdgeMessage};
@@ -28,6 +27,7 @@ use crate::types::{
     OrderRow, OrderUpdate, PositionsSnapshot, ReconnectEvent, SystemHealthUpdate,
 };
 use crate::wire;
+use prost::Message;
 
 const HPKE_SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 fn reconnect_backoff_delay(attempt: u32, retry_after: Duration) -> Duration {
@@ -113,8 +113,6 @@ pub struct GodarkClient {
     /// Serializes HPKE encrypt + WS send so ciphertext nonces hit the wire
     /// in order under concurrent place/cancel/modify.
     encrypted_send_lock: Arc<AsyncMutex<()>>,
-    /// Legacy opaque login token, when used. Unset for API-key login.
-    access_token: Arc<Mutex<Option<String>>>,
 }
 
 impl GodarkClient {
@@ -170,7 +168,6 @@ impl GodarkClient {
             place_outcomes: Arc::new(Mutex::new(PlaceOutcomeState::default())),
             encrypted_ack_waiters: Arc::new(Mutex::new(HashMap::new())),
             encrypted_send_lock: Arc::new(AsyncMutex::new(())),
-            access_token: Arc::new(Mutex::new(None)),
             config,
         }
     }
@@ -232,7 +229,7 @@ impl GodarkClient {
         self.leverage_settings_rx.take()
     }
 
-    /// Receive non-fatal background errors (rekey failures, push decrypt/parse failures).
+    /// Receive non-fatal background errors (HPKE re-setup failures, push decrypt/parse failures).
     pub fn take_error_receiver(&mut self) -> Option<mpsc::Receiver<GodarkError>> {
         self.error_rx.take()
     }
@@ -251,22 +248,9 @@ impl GodarkClient {
         if !self.config.explicit_symbol_map {
             let rest =
                 crate::rest_client::resolve_rest_base_url(Some(self.config.base_url.clone()));
-            // In-process mock edges are WebSocket-only. An instruments GET on
-            // that port consumes their single accept and the later WebSocket
-            // connect fails. Localhost keeps the offline map unless the caller
-            // set symbols explicitly. A real edge (including this host's
-            // offchain stack) is reached by setting symbols from
-            // GET /api/v1/instruments before connect, or by using a non-local URL.
-            let local = rest.contains("127.0.0.1") || rest.contains("localhost");
-            if local {
-                let offline = crate::instruments::offline_catalog();
-                self.config.symbol_map = offline.symbol_map;
-                self.config.instrument_decimals = offline.decimals;
-            } else {
-                let catalog = crate::instruments::load_catalog_from_edge(&rest).await;
-                self.config.symbol_map = catalog.symbol_map;
-                self.config.instrument_decimals = catalog.decimals;
-            }
+            let catalog = crate::instruments::load_catalog_from_edge(&rest).await?;
+            self.config.symbol_map = catalog.symbol_map;
+            self.config.instrument_decimals = catalog.decimals;
         }
         if let Some(h) = self.event_handle.take() {
             h.abort();
@@ -276,7 +260,6 @@ impl GodarkClient {
             &self.transport,
             &self.session,
             &self.account,
-            &self.access_token,
             &self.login_retry_after_ms,
         )
         .await?;
@@ -309,9 +292,6 @@ impl GodarkClient {
         }
         if let Ok(mut guard) = self.account.lock() {
             *guard = None;
-        }
-        if let Ok(mut token) = self.access_token.lock() {
-            *token = None;
         }
     }
 
@@ -481,7 +461,6 @@ impl GodarkClient {
             expiry_time,
             &corr_id,
             options,
-            timestamp_ns(),
             self.resolve_decimals(symbol_id),
         )?;
 
@@ -505,15 +484,13 @@ impl GodarkClient {
                     self.cancel_place_outcome_waiter(token);
                 }
                 let query_id = client_order_id.clone().unwrap_or_default();
-                let place_symbol = symbol.to_string();
                 return order_recovery::recover_unconfirmed_place(
                     client_order_id.as_deref(),
                     err,
                     || async {
                         self.wait_for_reconnect().await;
                         self.wait_for_session().await;
-                        self.get_order_by_client_id_hint(&query_id, Some(place_symbol.as_str()))
-                            .await
+                        self.query_client_order_id(&query_id).await
                     },
                 )
                 .await;
@@ -584,7 +561,7 @@ impl GodarkClient {
                 "get order requires a non-zero order_id".into(),
             ));
         }
-        self.query_order(oid, None, None).await
+        self.query_order(oid, None).await
     }
 
     /// Private Get Order by bot client id (`order_id` unset).
@@ -592,18 +569,13 @@ impl GodarkClient {
         &self,
         client_order_id: &str,
     ) -> Result<OrderRow, GodarkError> {
-        self.get_order_by_client_id_hint(client_order_id, None)
-            .await
+        self.query_client_order_id(client_order_id).await
     }
 
-    async fn get_order_by_client_id_hint(
-        &self,
-        client_order_id: &str,
-        symbol_hint: Option<&str>,
-    ) -> Result<OrderRow, GodarkError> {
+    async fn query_client_order_id(&self, client_order_id: &str) -> Result<OrderRow, GodarkError> {
         let id = proto_bridge::normalize_client_order_id(Some(client_order_id))?
             .ok_or_else(|| GodarkError::InvalidInput("client_order_id is empty".into()))?;
-        self.query_order(0, Some(&id), symbol_hint).await
+        self.query_order(0, Some(&id)).await
     }
 
     /// Get Order by client id, then cancel that venue order on the row's symbol.
@@ -611,7 +583,6 @@ impl GodarkClient {
     pub async fn cancel_order_by_client_id(
         &self,
         client_order_id: &str,
-        symbol: &str,
     ) -> Result<OrderAck, GodarkError> {
         let row = self.get_order_by_client_id(client_order_id).await?;
         if matches!(
@@ -630,7 +601,6 @@ impl GodarkClient {
                 "cannot cancel an order with symbol_id 0".into(),
             ));
         }
-        let _ = symbol;
         self.cancel_order_for_symbol_id(&row.order_id, row.symbol_id)
             .await
     }
@@ -639,7 +609,6 @@ impl GodarkClient {
         &self,
         order_id: u64,
         client_order_id: Option<&str>,
-        symbol_hint: Option<&str>,
     ) -> Result<OrderRow, GodarkError> {
         self.ensure_ready()?;
         let corr_id = Uuid::new_v4().into_bytes().to_vec();
@@ -651,16 +620,7 @@ impl GodarkClient {
             &corr_id,
         )?;
         let response = self
-            .send_encrypted_command(
-                "get_order",
-                order_recovery::query_symbol_id(
-                    &self.config.symbol_map,
-                    Some("BTC-USDC-PERP"),
-                    symbol_hint,
-                ),
-                &plaintext,
-                &corr_id,
-            )
+            .send_encrypted_command("get_order", None, &plaintext, &corr_id)
             .await?;
         let message_type = response
             .get("message_type")
@@ -729,18 +689,13 @@ impl GodarkClient {
         symbol: Option<&str>,
     ) -> Result<crate::types::CountAck, GodarkError> {
         self.ensure_ready()?;
-        let header_symbol_id = if let Some(sym) = symbol {
-            self.resolve_symbol(sym)?
-        } else {
-            0
-        };
         let body_symbol_id = symbol.map(|sym| self.resolve_symbol(sym)).transpose()?;
         let corr_id = Uuid::new_v4().into_bytes().to_vec();
         let uuid = self.current_account()?;
         let plaintext =
             proto_bridge::build_cancel_all_proto(body_symbol_id, uuid.as_bytes(), &corr_id);
         let response = self
-            .send_encrypted_command("cancel_all", header_symbol_id, &plaintext, &corr_id)
+            .send_encrypted_command("cancel_all", body_symbol_id, &plaintext, &corr_id)
             .await?;
         self.parse_count_ack_response(&response, "cancel_all_ack")
     }
@@ -751,18 +706,13 @@ impl GodarkClient {
         symbol: Option<&str>,
     ) -> Result<crate::types::CountAck, GodarkError> {
         self.ensure_ready()?;
-        let header_symbol_id = if let Some(sym) = symbol {
-            self.resolve_symbol(sym)?
-        } else {
-            0
-        };
         let body_symbol_id = symbol.map(|sym| self.resolve_symbol(sym)).transpose()?;
         let corr_id = Uuid::new_v4().into_bytes().to_vec();
         let uuid = self.current_account()?;
         let plaintext =
             proto_bridge::build_close_all_proto(body_symbol_id, uuid.as_bytes(), &corr_id);
         let response = self
-            .send_encrypted_command("close_all", header_symbol_id, &plaintext, &corr_id)
+            .send_encrypted_command("close_all", body_symbol_id, &plaintext, &corr_id)
             .await?;
         self.parse_count_ack_response(&response, "close_all_ack")
     }
@@ -778,7 +728,7 @@ impl GodarkClient {
         let uuid = self.current_account()?;
         let plaintext = proto_bridge::build_reverse_proto(symbol_id, uuid.as_bytes(), &corr_id);
         let response = self
-            .send_encrypted_command("reverse", symbol_id, &plaintext, &corr_id)
+            .send_encrypted_command("reverse", Some(symbol_id), &plaintext, &corr_id)
             .await?;
         self.parse_count_ack_response(&response, "reverse_ack")
     }
@@ -821,7 +771,7 @@ impl GodarkClient {
             self.resolve_decimals(symbol_id),
         )?;
         let response = self
-            .send_encrypted_command("amend_tpsl", symbol_id, &plaintext, &corr_id)
+            .send_encrypted_command("amend_tpsl", Some(symbol_id), &plaintext, &corr_id)
             .await?;
         self.parse_tpsl_ack_response(&response)
     }
@@ -854,7 +804,7 @@ impl GodarkClient {
             position_side,
         );
         let response = self
-            .send_encrypted_command("cancel_tpsl", symbol_id, &plaintext, &corr_id)
+            .send_encrypted_command("cancel_tpsl", Some(symbol_id), &plaintext, &corr_id)
             .await?;
         self.parse_tpsl_ack_response(&response)
     }
@@ -912,7 +862,7 @@ impl GodarkClient {
             self.resolve_decimals(symbol_id),
         )?;
         let response = self
-            .send_encrypted_command("mass_quote", symbol_id, &plaintext, &corr_id)
+            .send_encrypted_command("mass_quote", Some(symbol_id), &plaintext, &corr_id)
             .await?;
         self.parse_mass_quote_response(&response)
     }
@@ -935,7 +885,7 @@ impl GodarkClient {
         let plaintext =
             proto_bridge::build_batch_cancel_proto(symbol_id, uuid.as_bytes(), order_ids, &corr_id);
         let response = self
-            .send_encrypted_command("batch_cancel", symbol_id, &plaintext, &corr_id)
+            .send_encrypted_command("batch_cancel", Some(symbol_id), &plaintext, &corr_id)
             .await?;
         self.parse_batch_cancel_response(&response)
     }
@@ -973,7 +923,7 @@ impl GodarkClient {
             self.resolve_decimals(symbol_id),
         )?;
         let response = self
-            .send_encrypted_command("batch_modify", symbol_id, &plaintext, &corr_id)
+            .send_encrypted_command("batch_modify", Some(symbol_id), &plaintext, &corr_id)
             .await?;
         self.parse_batch_modify_response(&response)
     }
@@ -1030,18 +980,18 @@ impl GodarkClient {
         correlation_id: &[u8],
     ) -> Result<OrderAck, GodarkError> {
         let response = self
-            .send_encrypted_command(request_type, symbol_id, plaintext, correlation_id)
+            .send_encrypted_command(request_type, Some(symbol_id), plaintext, correlation_id)
             .await?;
         self.parse_order_response(&response)
     }
 
-    /// Encrypts `plaintext`, sends it over the wire with the appropriate op for
-    /// `request_type`, and returns the raw response `Value`. Shared by the
-    /// single-order pipeline and the mass-quote / batch pipelines.
+    /// Encrypts `plaintext` as one encrypted request and returns the raw
+    /// response `Value`. `symbol_id` is the header partition key: the market
+    /// for a book request, `None` for the account lane.
     async fn send_encrypted_command(
         &self,
         request_type: &str,
-        symbol_id: u64,
+        symbol_id: Option<u64>,
         plaintext: &[u8],
         correlation_id: &[u8],
     ) -> Result<Value, GodarkError> {
@@ -1068,41 +1018,33 @@ impl GodarkClient {
         // cannot interleave HPKE send nonces on the wire.
         {
             let _send_guard = self.encrypted_send_lock.lock().await;
-            let (actual_nonce, ciphertext, conn_id) = {
+            let (header, ciphertext) = {
                 let mut session = self
                     .session
                     .lock()
                     .map_err(|_| GodarkError::Session("Session mutex poisoned".into()))?;
-                let nonce_counter = session.next_nonce();
                 let conn_id = session
                     .conn_id()
                     .ok_or_else(|| GodarkError::Session("HPKE session not established".into()))?;
-
-                let aad = proto_bridge::build_order_header_aad(
+                // Built once: these bytes are the AAD and the header that is sent.
+                let header = proto_bridge::build_request_header(
                     uuid.as_bytes(),
-                    symbol_id,
                     request_type,
-                    nonce_counter,
+                    symbol_id,
+                    session.next_nonce(),
                     body_length,
                     correlation_id,
                     conn_id,
-                );
-
-                let (nonce, ct) = session.encrypt_order(&aad, plaintext).map_err(|e| {
-                    GodarkError::Encryption(format!("Failed to encrypt order: {e}"))
-                })?;
-                (nonce, ct, conn_id)
+                )?;
+                let (nonce, ct) = session
+                    .encrypt_order(&header.encode_to_vec(), plaintext)
+                    .map_err(|e| {
+                        GodarkError::Encryption(format!("Failed to encrypt order: {e}"))
+                    })?;
+                debug_assert_eq!(nonce, header.nonce);
+                (header, ct)
             };
 
-            let header = edge::OrderHeader {
-                account: uuid.as_bytes().to_vec(),
-                symbol_id,
-                request_type: crate::enums::request_type_to_proto(request_type),
-                nonce: actual_nonce,
-                body_length,
-                correlation_id: correlation_id.to_vec(),
-                conn_id,
-            };
             let frame =
                 wire::encode_encrypted_order(wire::encrypted_order_request(header, ciphertext));
 
@@ -1382,24 +1324,7 @@ impl GodarkClient {
     ) -> Result<crate::types::BatchModifyAck, GodarkError> {
         let plaintext = self.decrypt_command_plaintext(msg, "batch_modify_ack")?;
         reject_plain_ack_reply(msg, &plaintext, "batch_modify_ack")?;
-        match proto_bridge::parse_batch_modify_ack(&plaintext) {
-            Ok(ack) => Ok(ack),
-            Err(first) => {
-                if let Ok(proto_bridge::NodeResponseKind::Ack {
-                    success: false,
-                    error_code,
-                    reject_text,
-                    ..
-                }) = proto_bridge::parse_node_response(&plaintext)
-                {
-                    return Err(crate::order_error_code::make_order_error_from_code(
-                        error_code,
-                        reject_text.as_deref(),
-                    ));
-                }
-                Err(first)
-            }
-        }
+        proto_bridge::parse_batch_modify_ack(&plaintext)
     }
 
     fn parse_count_ack_response(
@@ -1408,6 +1333,7 @@ impl GodarkClient {
         message_type: &str,
     ) -> Result<crate::types::CountAck, GodarkError> {
         let plaintext = self.decrypt_command_plaintext(msg, message_type)?;
+        reject_plain_ack_reply(msg, &plaintext, message_type)?;
         let ack = proto_bridge::parse_count_ack(&plaintext, message_type)?;
         if let Some(code) = ack.error_code {
             return Err(crate::order_error_code::make_order_error_from_code(
@@ -1420,6 +1346,7 @@ impl GodarkClient {
 
     fn parse_tpsl_ack_response(&self, msg: &Value) -> Result<crate::types::TpslAck, GodarkError> {
         let plaintext = self.decrypt_command_plaintext(msg, "tpsl_ack")?;
+        reject_plain_ack_reply(msg, &plaintext, "tpsl_ack")?;
         let ack = proto_bridge::parse_tpsl_ack(&plaintext)?;
         if let Some(code) = ack.error_code {
             return Err(crate::order_error_code::make_order_error_from_code(
@@ -1523,7 +1450,6 @@ impl GodarkClient {
         let reconnect_tx = self.reconnect_tx.clone();
         let place_outcomes = Arc::clone(&self.place_outcomes);
         let encrypted_ack_waiters = Arc::clone(&self.encrypted_ack_waiters);
-        let access_token = Arc::clone(&self.access_token);
 
         self.event_handle = Some(tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
@@ -1629,12 +1555,6 @@ impl GodarkClient {
                                         DecodedPush::SystemHealth(health) => {
                                             let _ = system_health_tx.send(health).await;
                                         }
-                                        DecodedPush::Balance(b) => {
-                                            let _ = balance_tx.send(b).await;
-                                        }
-                                        DecodedPush::FundingRate(f) => {
-                                            let _ = funding_rate_tx.send(f).await;
-                                        }
                                         DecodedPush::AccountMargin(a) => {
                                             let _ = account_margin_tx.send(a).await;
                                         }
@@ -1694,10 +1614,12 @@ impl GodarkClient {
                             }
                         }
                     }
-                    TransportEvent::RekeyRequired(payload) => {
-                        tracing::debug!(?payload, "rekey required");
-                        // A rekey frame invalidates in-flight commands. Place recovery
-                        // then sends one Get. There is no separate wire op for this.
+                    TransportEvent::SessionInvalidated(payload) => {
+                        tracing::debug!(?payload, "HPKE session invalidated");
+                        // The edge's sequencer link moved to a sequencer without this
+                        // connection's session: fail in-flight commands (place recovery
+                        // then sends one Get) and set up a new session. The edge
+                        // resubscribes positions itself.
                         fail_encrypted_ack_waiters(
                             &encrypted_ack_waiters,
                             "in-flight command invalidated",
@@ -1715,9 +1637,10 @@ impl GodarkClient {
                                 )
                                 .await
                             } {
-                                tracing::warn!("Rust client rekey failed: {err:?}");
-                                let _ = error_tx
-                                    .try_send(GodarkError::Session(format!("Rekey failed: {err}")));
+                                tracing::warn!("HPKE re-setup failed: {err:?}");
+                                let _ = error_tx.try_send(GodarkError::Session(format!(
+                                    "HPKE re-setup failed: {err}"
+                                )));
                                 if let Ok(mut guard) = session.lock() {
                                     guard.reset();
                                 }
@@ -1745,7 +1668,6 @@ impl GodarkClient {
                             &transport,
                             &session,
                             &account,
-                            &access_token,
                             &desired_channels,
                             &connected,
                             &reconnect_attempts,
@@ -1779,7 +1701,6 @@ impl GodarkClient {
                             &transport,
                             &session,
                             &account,
-                            &access_token,
                             &desired_channels,
                             &connected,
                             &reconnect_attempts,
@@ -1827,7 +1748,7 @@ impl GodarkClient {
         }
     }
 
-    /// One Get waits until HPKE is up again (rekey or reconnect). It does not send.
+    /// One Get waits until HPKE is up again (re-setup or reconnect). It does not send.
     async fn wait_for_session(&self) {
         let deadline = tokio::time::Instant::now() + self.config.transport.command_timeout;
         while tokio::time::Instant::now() < deadline {
@@ -1913,88 +1834,42 @@ impl std::fmt::Debug for GodarkClient {
             .field("config", &self.config)
             .field("account", &self.account())
             .field("connected", &self.is_connected())
-            .field("access_token", &"<redacted>")
             .finish_non_exhaustive()
     }
-}
-
-fn timestamp_ns() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos() as u64
 }
 
 /// Legacy opaque `api_key` sent as the WebSocket login token.
 ///
 /// API-key clients do not use this path: they Ed25519-sign `GET /ws/v1` and
 /// send the API key id, timestamp, and signature.
-async fn resolve_ws_login_token(config: &GodarkConfig) -> Result<String, GodarkError> {
-    if config.auth_token.is_empty() {
-        return Err(GodarkError::Config(
-            "missing WebSocket login credentials".into(),
-        ));
-    }
-    Ok(config.auth_token.clone())
-}
-
 async fn establish_transport_connection(
     config: &GodarkConfig,
     transport: &Arc<AsyncMutex<EdgeTransport>>,
     session: &Arc<Mutex<CryptoSession>>,
     account_slot: &Arc<Mutex<Option<AccountId>>>,
-    access_token: &Arc<Mutex<Option<String>>>,
     login_retry_after_ms: &AtomicU64,
 ) -> Result<mpsc::Receiver<TransportEvent>, GodarkError> {
-    let signed = match config.api_key_id.as_ref().zip(config.private_key.as_ref()) {
-        Some((id, pem)) => {
-            let key = <ed25519_dalek::SigningKey as ed25519_dalek::pkcs8::DecodePrivateKey>::from_pkcs8_pem(pem)
-                .map_err(|e| GodarkError::Config(format!("invalid Ed25519 private key: {e}")))?;
-            Some((id.clone(), key))
-        }
-        None => None,
-    };
-    let login_token = if signed.is_none() {
-        resolve_ws_login_token(config).await?
-    } else {
-        String::new()
-    };
-    {
-        let mut slot = access_token
-            .lock()
-            .map_err(|_| GodarkError::Session("access token mutex poisoned".into()))?;
-        *slot = if login_token.is_empty() {
-            None
-        } else {
-            Some(login_token.clone())
-        };
-    }
-    let clear_token = || {
-        if let Ok(mut slot) = access_token.lock() {
-            *slot = None;
-        }
-    };
+    let (id, pem) = config
+        .api_key_id
+        .as_ref()
+        .zip(config.private_key.as_ref())
+        .ok_or_else(|| GodarkError::Config("api_key_id and private_key are required".into()))?;
+    let key =
+        <ed25519_dalek::SigningKey as ed25519_dalek::pkcs8::DecodePrivateKey>::from_pkcs8_pem(pem)
+            .map_err(|e| GodarkError::Config(format!("invalid Ed25519 private key: {e}")))?;
 
     let mut transport = transport.lock().await;
-    if let Err(err) = transport.connect().await {
-        clear_token();
-        return Err(err);
-    }
+    transport.connect().await?;
 
-    let auth_result = match if let Some((id, key)) = signed {
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| GodarkError::Authentication(e.to_string()))?
-            .as_millis() as i64;
-        let sig = crate::rest_transport::sign_request(&key, ts, "GET", "/ws/v1", b"");
-        transport.authenticate_signed(&id, ts, &sig).await
-    } else {
-        transport.authenticate(&login_token).await
-    } {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| GodarkError::Authentication(e.to_string()))?
+        .as_millis() as i64;
+    let sig = crate::rest_transport::sign_request(&key, ts, "GET", "/ws/v1", b"");
+    let auth_result = match transport.authenticate_signed(id, ts, &sig).await {
         Ok(result) => result,
         Err(err) => {
             transport.disconnect().await;
-            clear_token();
             return Err(err);
         }
     };
@@ -2003,7 +1878,6 @@ async fn establish_transport_connection(
             login_retry_after_ms.store(ms, Ordering::SeqCst);
         }
         transport.disconnect().await;
-        clear_token();
         let err = auth_result
             .get("error")
             .and_then(|v| v.as_str())
@@ -2013,7 +1887,6 @@ async fn establish_transport_connection(
 
     let uid = parse_account_from_auth(&auth_result).or_else(|_| {
         config.account.ok_or_else(|| {
-            clear_token();
             GodarkError::Authentication(
                 "auth response has no account and none configured \
                      (set GODARK_ACCOUNT or pass .account() to the builder)"
@@ -2031,7 +1904,7 @@ async fn establish_transport_connection(
 
     if let Err(err) = setup_hpke_session_with_transport(
         &uid,
-        parse_conn_id_from_auth(&auth_result).inspect_err(|_| clear_token())?,
+        parse_conn_id_from_auth(&auth_result)?,
         config,
         &transport,
         session,
@@ -2039,7 +1912,6 @@ async fn establish_transport_connection(
     .await
     {
         transport.disconnect().await;
-        clear_token();
         if let Ok(mut guard) = account_slot.lock() {
             *guard = None;
         }
@@ -2048,12 +1920,9 @@ async fn establish_transport_connection(
 
     match transport.take_event_receiver() {
         Some(rx) => Ok(rx),
-        None => {
-            clear_token();
-            Err(GodarkError::Session(
-                "No event receiver after connect".into(),
-            ))
-        }
+        None => Err(GodarkError::Session(
+            "No event receiver after connect".into(),
+        )),
     }
 }
 
@@ -2161,7 +2030,6 @@ async fn reconnect_transport(
     transport: &Arc<AsyncMutex<EdgeTransport>>,
     session: &Arc<Mutex<CryptoSession>>,
     account_slot: &Arc<Mutex<Option<AccountId>>>,
-    access_token: &Arc<Mutex<Option<String>>>,
     desired_channels: &Arc<Mutex<HashSet<String>>>,
     connected: &Arc<AtomicBool>,
     reconnect_attempts: &Arc<AtomicU32>,
@@ -2205,7 +2073,6 @@ async fn reconnect_transport(
             transport,
             session,
             account_slot,
-            access_token,
             login_retry_after_ms,
         )
         .await
@@ -2245,8 +2112,6 @@ enum DecodedPush {
     PositionsSnapshot(PositionsSnapshot),
     OpenOrdersSnapshot(OpenOrdersSnapshot),
     SystemHealth(SystemHealthUpdate),
-    Balance(BalanceUpdate),
-    FundingRate(FundingRateUpdate),
     AccountMargin(AccountMarginUpdate),
     BalanceAndPosition {
         balance: Option<BalanceUpdate>,
@@ -2329,8 +2194,6 @@ fn decode_decrypted_push(message_type: &str, plaintext: &[u8]) -> Result<Decoded
         EdgeMessage::OrderUpdate(update) => Ok(DecodedPush::Order(update)),
         EdgeMessage::PositionsSnapshot(snap) => Ok(DecodedPush::PositionsSnapshot(snap)),
         EdgeMessage::SystemHealth(h) => Ok(DecodedPush::SystemHealth(h)),
-        EdgeMessage::BalanceUpdate(b) => Ok(DecodedPush::Balance(b)),
-        EdgeMessage::FundingRateUpdate(f) => Ok(DecodedPush::FundingRate(f)),
         EdgeMessage::AccountMarginUpdate(a) => Ok(DecodedPush::AccountMargin(a)),
         EdgeMessage::BalanceAndPosition { balance, positions } => {
             Ok(DecodedPush::BalanceAndPosition { balance, positions })
@@ -2340,7 +2203,7 @@ fn decode_decrypted_push(message_type: &str, plaintext: &[u8]) -> Result<Decoded
     }
 }
 
-/// A batch command answered with a plain `ack` was rejected as a whole. Its
+/// A batch, count or TP/SL command answered with a plain `ack` was rejected as a whole. Its
 /// bytes are an `AckMessage`, not the batch ack, so they must not be decoded
 /// as an (empty) batch result.
 fn reject_plain_ack_reply(
@@ -2857,12 +2720,30 @@ mod tests {
     use crate::types::{Confirmation, ReconnectEvent};
 
     fn test_config() -> GodarkConfig {
-        GodarkClient::builder().api_key("test").build().unwrap()
+        GodarkClient::builder()
+            .api_key_id("gdk_00112233445566778899aabbccddeeff")
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+-----END PRIVATE KEY-----
+",
+            )
+            .build()
+            .unwrap()
     }
 
     #[test]
     fn test_builder_creates_client() {
-        let config = GodarkClient::builder().api_key("test").build().unwrap();
+        let config = GodarkClient::builder()
+            .api_key_id("gdk_00112233445566778899aabbccddeeff")
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+-----END PRIVATE KEY-----
+",
+            )
+            .build()
+            .unwrap();
         let client = GodarkClient::new(config);
         assert!(!client.is_connected());
     }
@@ -3046,7 +2927,13 @@ mod tests {
     #[test]
     fn test_place_order_terminal_timeout_rejects_zero() {
         let err = GodarkClient::builder()
-            .api_key("k")
+            .api_key_id("gdk_00112233445566778899aabbccddeeff")
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+-----END PRIVATE KEY-----
+",
+            )
             .place_order_terminal_timeout(Duration::ZERO)
             .build()
             .unwrap_err();
@@ -3498,7 +3385,13 @@ mod tests {
     #[tokio::test]
     async fn test_reconnect_hook_emits_disconnected_when_auto_reconnect_off() {
         let config = GodarkClient::builder()
-            .api_key("test")
+            .api_key_id("gdk_00112233445566778899aabbccddeeff")
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+-----END PRIVATE KEY-----
+",
+            )
             .auto_reconnect(false)
             .build()
             .unwrap();
@@ -3524,7 +3417,13 @@ mod tests {
     #[tokio::test]
     async fn test_stale_disconnect_reports_error_before_reconnect() {
         let config = GodarkClient::builder()
-            .api_key("test")
+            .api_key_id("gdk_00112233445566778899aabbccddeeff")
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+-----END PRIVATE KEY-----
+",
+            )
             .auto_reconnect(false)
             .build()
             .unwrap();
@@ -3568,7 +3467,13 @@ mod tests {
     #[tokio::test]
     async fn test_manual_disconnect_does_not_reconnect() {
         let config = GodarkClient::builder()
-            .api_key("test")
+            .api_key_id("gdk_00112233445566778899aabbccddeeff")
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+-----END PRIVATE KEY-----
+",
+            )
             .auto_reconnect(true)
             .build()
             .unwrap();
@@ -3843,7 +3748,7 @@ mod tests {
     }
 
     #[test]
-    fn ws_batch_ops_reject_a_non_applied_plain_ack() {
+    fn ws_batch_count_and_tpsl_ops_reject_a_non_applied_plain_ack() {
         use crate::generated::sequencer::v1 as sequencer;
         use prost::Message;
 
@@ -3869,6 +3774,16 @@ mod tests {
             client.parse_mass_quote_response(&reply).unwrap_err(),
             client.parse_batch_cancel_response(&reply).unwrap_err(),
             client.parse_batch_modify_response(&reply).unwrap_err(),
+            client
+                .parse_count_ack_response(&reply, "cancel_all_ack")
+                .unwrap_err(),
+            client
+                .parse_count_ack_response(&reply, "close_all_ack")
+                .unwrap_err(),
+            client
+                .parse_count_ack_response(&reply, "reverse_ack")
+                .unwrap_err(),
+            client.parse_tpsl_ack_response(&reply).unwrap_err(),
         ];
         for err in errors {
             assert!(err.to_string().contains("oracle"), "{err:?}");
@@ -3906,29 +3821,19 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
             .build()
             .unwrap();
         let client = GodarkClient::new(config.clone());
-        *client.access_token.lock().unwrap() = Some("jwt-token-value".into());
         for rendered in [format!("{config:?}"), format!("{client:?}")] {
             for secret in ["MC4CAQAw", "jwt-token-value"] {
                 assert!(!rendered.contains(secret), "{secret} leaked: {rendered}");
             }
             assert!(rendered.contains("gdk_00112233445566778899aabbccddeeff"));
         }
-        let builder = GodarkClient::builder()
-            .api_key("legacy-token-value")
-            .private_key(
-                "-----BEGIN PRIVATE KEY-----
+        let builder = GodarkClient::builder().private_key(
+            "-----BEGIN PRIVATE KEY-----
 MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
 -----END PRIVATE KEY-----
 ",
-            );
-        let rendered = format!("{builder:?}");
-        assert!(!rendered.contains("legacy-token-value"), "{rendered}");
-        assert!(!rendered.contains("MC4CAQAw"), "{rendered}");
-        let legacy = GodarkClient::builder()
-            .api_key("legacy-token-value")
-            .build()
-            .unwrap();
-        assert!(!format!("{legacy:?}").contains("legacy-token-value"));
+        );
+        assert!(!format!("{builder:?}").contains("MC4CAQAw"));
     }
 
     #[tokio::test]

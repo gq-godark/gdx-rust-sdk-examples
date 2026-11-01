@@ -76,6 +76,22 @@ pub const ORDER_ERROR_REASONS: &[(&str, &str)] = &[
         "PRICE_BEYOND_BANKRUPTCY",
         "order would trade the isolated position past its bankruptcy price",
     ),
+    (
+        "REFERRAL_INELIGIBLE",
+        "this account cannot use a referral code",
+    ),
+    (
+        "REFERRAL_ALREADY_LINKED",
+        "this account already has a referrer",
+    ),
+    (
+        "REFERRAL_AFTER_FIRST_FILL",
+        "a referral code can only be used before your first trade",
+    ),
+    (
+        "REFERRAL_INVALID_REFERRER",
+        "this referral code cannot be used",
+    ),
     ("SESSION_EXPIRED", "E2E session expired or not established"),
     (
         "E2E_DECRYPTION_FAILED",

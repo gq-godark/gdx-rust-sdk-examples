@@ -308,30 +308,6 @@ pub struct OrderUpdate {
     pub triggered_order_id: Option<String>,
 }
 
-/// Authenticated user profile (`GET /api/v1/auth/me`, session JWT only).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MeProfile {
-    #[serde(default, deserialize_with = "deserialize_null_string")]
-    pub id: String,
-    #[serde(default, deserialize_with = "deserialize_null_string")]
-    pub dynamic_user_id: String,
-    #[serde(default, deserialize_with = "deserialize_null_string")]
-    pub email: String,
-    #[serde(default, deserialize_with = "deserialize_null_string")]
-    pub wallet_address: String,
-    #[serde(default, deserialize_with = "deserialize_null_string")]
-    pub referral_code: String,
-    #[serde(default, deserialize_with = "deserialize_null_string")]
-    pub tier: String,
-}
-
-fn deserialize_null_string<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
-}
-
 /// Sequencer trading-collateral snapshot (`BalanceUpdateMessage`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BalanceUpdate {
