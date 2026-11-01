@@ -96,9 +96,9 @@ async fn main() {
         .take_system_health_receiver()
         .expect("system health receiver");
     let mut balance_rx = client.take_balance_receiver().expect("balance receiver");
-    let mut account_margin_rx = client
-        .take_account_margin_receiver()
-        .expect("account margin receiver");
+    let mut account_summary_rx = client
+        .take_account_summary_receiver()
+        .expect("account summary receiver");
     let mut funding_rate_rx = client
         .take_funding_rate_receiver()
         .expect("funding rate receiver");
@@ -448,7 +448,7 @@ async fn main() {
         println!("BAL    balance_raw={}", b.balance_raw);
     }
     let mut margin_count = 0usize;
-    while let Ok(a) = account_margin_rx.try_recv() {
+    while let Ok(a) = account_summary_rx.try_recv() {
         margin_count += 1;
         println!(
             "SUMMARY account={}  ts={}  as_of_tx={}  {}",

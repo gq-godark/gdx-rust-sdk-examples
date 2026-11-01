@@ -482,6 +482,16 @@ pub struct OpenOrderRow {
     pub post_only: bool,
     pub take_profit: Option<String>,
     pub stop_loss: Option<String>,
+    /// Proto `TpslStatus` value, when set.
+    #[serde(default)]
+    pub tpsl_status: Option<i32>,
+    /// Proto `CloseReason` value, when set.
+    #[serde(default)]
+    pub close_reason: Option<i32>,
+    #[serde(default)]
+    pub peg_offset_bps: Option<i32>,
+    #[serde(default)]
+    pub trigger_price: Option<String>,
 }
 
 /// Reply to encrypted `POST /api/v1/openOrders` (`GetOpenOrders`).
@@ -531,11 +541,6 @@ pub struct AccountSummaryUpdate {
     /// L2 transactions applied when the summary was computed.
     pub as_of_tx: u64,
 }
-
-/// Old name kept so existing callers compile.
-pub type AccountMarginSummary = AccountSummary;
-/// Old name kept so existing callers compile.
-pub type AccountMarginUpdate = AccountSummaryUpdate;
 
 #[cfg(test)]
 mod tests {

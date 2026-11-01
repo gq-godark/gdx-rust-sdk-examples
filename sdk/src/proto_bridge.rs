@@ -268,7 +268,6 @@ pub fn build_update_leverage_proto(
     leverage: u32,
     correlation_id_bytes: &[u8],
 ) -> Vec<u8> {
-    let leverage = leverage.max(1);
     let update = sequencer::UpdateLeverageRequest {
         account: account.to_vec(),
         symbol_id,
@@ -547,10 +546,10 @@ fn decode_node_response_variant(
                 parse_positions_snapshot(s)?,
             ))
         }
-        "account_summary_update" | "account_update" => {
+        "account_update" => {
             let s = sequencer::AccountSummaryUpdate::decode(payload)?;
-            Ok(NodeResponseKind::AccountMarginUpdate(
-                parse_account_margin_update(s)?,
+            Ok(NodeResponseKind::AccountSummaryUpdate(
+                parse_account_summary_update(s)?,
             ))
         }
         "mass_quote_ack" => {
@@ -715,7 +714,7 @@ pub enum NodeResponseKind {
     },
     OpenOrdersSnapshot(OpenOrdersSnapshot),
     PositionsSnapshot(PositionsSnapshot),
-    AccountMarginUpdate(AccountSummaryUpdate),
+    AccountSummaryUpdate(AccountSummaryUpdate),
     MassQuoteAck {
         correlation_id: Vec<u8>,
         ack: crate::types::MassQuoteAck,
@@ -747,11 +746,7 @@ impl NodeResponseKind {
 pub(crate) fn peek_body_correlation(data: &[u8], expected: Option<&str>) -> Option<Vec<u8>> {
     let expected = expected.map(|raw| {
         let normalized = raw.trim().replace('-', "_").to_ascii_lowercase();
-        if normalized == "account_update" {
-            "account_summary_update".to_string()
-        } else {
-            normalized
-        }
+        normalized
     });
     decode_body_correlation(expected.as_deref().unwrap_or("ack"), data)
 }
@@ -788,11 +783,7 @@ pub fn parse_node_response_with_expected(
 ) -> Result<NodeResponseKind, GodarkError> {
     let expected = expected.map(|s| {
         let s = s.trim().replace('-', "_").to_ascii_lowercase();
-        if s == "account_update" {
-            "account_summary_update".to_string()
-        } else {
-            s
-        }
+        s
     });
     decode_node_response_variant(expected.as_deref().unwrap_or("ack"), data)
 }
@@ -1004,7 +995,7 @@ pub enum EdgeMessage {
     OrderUpdate(OrderUpdate),
     PositionsSnapshot(PositionsSnapshot),
     SystemHealth(SystemHealthUpdate),
-    AccountMarginUpdate(AccountSummaryUpdate),
+    AccountSummaryUpdate(AccountSummaryUpdate),
     BalanceAndPosition {
         balance: Option<BalanceUpdate>,
         positions: Option<PositionsSnapshot>,
@@ -1090,6 +1081,10 @@ fn parse_open_order_row(row: sequencer::OpenOrderRow) -> OpenOrderRow {
         post_only: row.post_only,
         take_profit: row.take_profit,
         stop_loss: row.stop_loss,
+        tpsl_status: row.tpsl_status,
+        close_reason: row.close_reason,
+        peg_offset_bps: row.peg_offset_bps,
+        trigger_price: row.trigger_price,
     }
 }
 
@@ -1181,7 +1176,7 @@ pub fn parse_funding_rate_snapshot_json(val: &serde_json::Value) -> Vec<FundingR
     out
 }
 
-pub fn parse_account_margin_update(
+pub fn parse_account_summary_update(
     msg: sequencer::AccountSummaryUpdate,
 ) -> Result<AccountSummaryUpdate, GodarkError> {
     Ok(AccountSummaryUpdate {
@@ -1244,10 +1239,10 @@ pub fn parse_sequencer_to_edge_message(
             let h = health::HealthReport::decode(data)?;
             Ok(EdgeMessage::SystemHealth(parse_system_health(h)))
         }
-        "account_summary_update" | "account_update" => {
+        "account_update" => {
             let a = sequencer::AccountSummaryUpdate::decode(data)?;
-            Ok(EdgeMessage::AccountMarginUpdate(
-                parse_account_margin_update(a)?,
+            Ok(EdgeMessage::AccountSummaryUpdate(
+                parse_account_summary_update(a)?,
             ))
         }
         "balance_and_position" => {
@@ -2085,6 +2080,35 @@ mod tests {
     }
 
     #[test]
+    fn test_open_order_row_keeps_every_proto_field() {
+        let row = parse_open_order_row(sequencer::OpenOrderRow {
+            order_id: 8,
+            symbol_id: 3,
+            filled_qty: "0.5".into(),
+            timestamp: 1234,
+            expiry_time: Some(5678),
+            reduce_only: true,
+            post_only: true,
+            take_profit: Some("120".into()),
+            stop_loss: Some("160".into()),
+            tpsl_status: Some(1),
+            close_reason: Some(2),
+            peg_offset_bps: Some(-5),
+            trigger_price: Some("149".into()),
+            ..Default::default()
+        });
+        assert_eq!(row.filled_qty, "0.5");
+        assert_eq!(row.expiry_time, Some(5678));
+        assert!(row.reduce_only && row.post_only);
+        assert_eq!(row.take_profit.as_deref(), Some("120"));
+        assert_eq!(row.stop_loss.as_deref(), Some("160"));
+        assert_eq!(row.tpsl_status, Some(1));
+        assert_eq!(row.close_reason, Some(2));
+        assert_eq!(row.peg_offset_bps, Some(-5));
+        assert_eq!(row.trigger_price.as_deref(), Some("149"));
+    }
+
+    #[test]
     fn test_parse_open_orders_snapshot_direct_not_misidentified_as_ack() {
         let row = sequencer::OpenOrderRow {
             order_id: 1,
@@ -2208,10 +2232,10 @@ mod tests {
     }
 
     #[test]
-    fn test_build_update_leverage_clamped_to_one() {
-        let bytes = build_update_leverage_proto(&TEST_ACCOUNT, 1, 0, b"");
+    fn test_build_update_leverage_keeps_requested_value() {
+        let bytes = build_update_leverage_proto(&TEST_ACCOUNT, 1, 7, b"");
         let update = sequencer::UpdateLeverageRequest::decode(bytes.as_slice()).expect("decode");
-        assert_eq!(update.leverage, 1);
+        assert_eq!(update.leverage, 7);
     }
 
     #[test]

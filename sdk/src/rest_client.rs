@@ -29,7 +29,7 @@ use crate::proto_bridge;
 use crate::rest_transport::{RestSigner, RestTransport};
 use crate::session::CryptoSession;
 use crate::types::{
-    AccountId, AccountMarginUpdate, OpenOrdersSnapshot, OrderAck, OrderRow, PositionsSnapshot,
+    AccountId, AccountSummaryUpdate, OpenOrdersSnapshot, OrderAck, OrderRow, PositionsSnapshot,
 };
 
 const DEFAULT_SYMBOLS_JSON: &str = include_str!("../shared/symbols.json");
@@ -115,30 +115,7 @@ const REST_DEVNET_HPKE_STATIC_PUBLIC_KEY_HEX: &str =
 
 /// Infer [`Environment`] from a REST origin for HPKE pin selection.
 pub(crate) fn infer_environment_from_rest_url(rest_base: &str) -> Environment {
-    let mut host = rest_base.trim().to_ascii_lowercase();
-    for prefix in ["https://", "http://", "wss://", "ws://"] {
-        if let Some(rest) = host.strip_prefix(prefix) {
-            host = rest.to_string();
-            break;
-        }
-    }
-    let host = host
-        .split('/')
-        .next()
-        .unwrap_or(host.as_str())
-        .split(':')
-        .next()
-        .unwrap_or("");
-    if host == "127.0.0.1" || host == "localhost" || host.ends_with(".localhost") {
-        return Environment::Localnet;
-    }
-    if host.contains("devnet") {
-        return Environment::Devnet;
-    }
-    if host.contains("godark-dex.com") {
-        return Environment::Testnet;
-    }
-    Environment::Testnet
+    crate::config::infer_environment_from_edge_url(rest_base)
 }
 
 fn rest_baked_hpke_pin(env: Environment) -> Option<&'static str> {
@@ -201,6 +178,7 @@ pub struct GodarkRestClientBuilder {
     hpke_static_public_key_hex: Option<String>,
     symbol_map: HashMap<String, u64>,
     explicit_symbol_map: bool,
+    explicit_decimals: HashMap<u64, crate::decimals::InstrumentDecimals>,
 }
 
 impl GodarkRestClientBuilder {
@@ -216,6 +194,7 @@ impl GodarkRestClientBuilder {
             hpke_static_public_key_hex: None,
             symbol_map,
             explicit_symbol_map: false,
+            explicit_decimals: HashMap::new(),
         }
     }
 
@@ -254,9 +233,21 @@ impl GodarkRestClientBuilder {
         self
     }
 
-    pub fn symbol(mut self, name: impl Into<String>, id: u64) -> Self {
-        self.explicit_symbol_map = true;
+    /// Use this instrument catalog instead of fetching `GET /api/v1/instruments`
+    /// on connect. Each call adds one symbol with its id and decimal scales; a
+    /// symbol not added here is unknown.
+    pub fn instrument(
+        mut self,
+        name: impl Into<String>,
+        id: u64,
+        decimals: crate::decimals::InstrumentDecimals,
+    ) -> Self {
+        if !self.explicit_symbol_map {
+            self.explicit_symbol_map = true;
+            self.symbol_map.clear();
+        }
         self.symbol_map.insert(name.into(), id);
+        self.explicit_decimals.insert(id, decimals);
         self
     }
 
@@ -322,7 +313,11 @@ impl GodarkRestClientBuilder {
             hpke_static_public_key_hex,
             symbol_map: self.symbol_map,
             explicit_symbol_map: self.explicit_symbol_map,
-            instrument_decimals: crate::instruments::offline_instrument_decimals(),
+            instrument_decimals: if self.explicit_symbol_map {
+                self.explicit_decimals
+            } else {
+                crate::instruments::offline_instrument_decimals()
+            },
             signer,
             connected: false,
             account,
@@ -400,11 +395,14 @@ impl GodarkRestClient {
         })
     }
 
-    fn resolve_decimals(&self, symbol_id: u64) -> crate::decimals::InstrumentDecimals {
+    fn resolve_decimals(
+        &self,
+        symbol_id: u64,
+    ) -> Result<crate::decimals::InstrumentDecimals, GodarkError> {
         self.instrument_decimals
             .get(&symbol_id)
             .copied()
-            .unwrap_or(crate::decimals::InstrumentDecimals::FALLBACK)
+            .ok_or_else(|| GodarkError::Config(format!("no decimals for symbol id {symbol_id}")))
     }
 
     fn current_account(&self) -> Result<AccountId, GodarkError> {
@@ -532,7 +530,7 @@ impl GodarkRestClient {
             expiry_time,
             &corr_id,
             options,
-            self.resolve_decimals(symbol_id),
+            self.resolve_decimals(symbol_id)?,
         )?;
 
         match self
@@ -637,7 +635,7 @@ impl GodarkRestClient {
             new_quantity,
             new_trigger_price,
             &corr_id,
-            self.resolve_decimals(symbol_id),
+            self.resolve_decimals(symbol_id)?,
         )?;
         self.send_encrypted_order(EncryptedCall::new(
             "modify",
@@ -749,7 +747,7 @@ impl GodarkRestClient {
     }
 
     /// Live account margin via encrypted `POST /api/v1/account`.
-    pub async fn get_account(&mut self) -> Result<AccountMarginUpdate, GodarkError> {
+    pub async fn get_account(&mut self) -> Result<AccountSummaryUpdate, GodarkError> {
         match self
             .snapshot_rpc(
                 "get_account",
@@ -758,8 +756,8 @@ impl GodarkRestClient {
             )
             .await?
         {
-            proto_bridge::NodeResponseKind::AccountMarginUpdate(s) => Ok(s),
-            other => Err(snapshot_rpc_error(other, "account_summary_update")),
+            proto_bridge::NodeResponseKind::AccountSummaryUpdate(s) => Ok(s),
+            other => Err(snapshot_rpc_error(other, "account_update")),
         }
     }
 
@@ -784,7 +782,7 @@ impl GodarkRestClient {
             legs,
             &corr_id,
             post_only,
-            self.resolve_decimals(symbol_id),
+            self.resolve_decimals(symbol_id)?,
         )?;
         let (sealed, raw) = self
             .send_encrypted(
@@ -847,7 +845,7 @@ impl GodarkRestClient {
             uuid.as_bytes(),
             legs,
             &corr_id,
-            self.resolve_decimals(symbol_id),
+            self.resolve_decimals(symbol_id)?,
         )?;
         let (sealed, raw) = self
             .send_encrypted(EncryptedCall::new(
@@ -1414,7 +1412,15 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
         );
         assert_eq!(
             infer_environment_from_rest_url("http://unknown.example:9000"),
-            Environment::Testnet
+            Environment::Localnet
+        );
+        assert_eq!(
+            infer_environment_from_rest_url("https://evil-devnet.example.com"),
+            Environment::Localnet
+        );
+        assert_eq!(
+            infer_environment_from_rest_url("https://godark-dex.com.evil.example"),
+            Environment::Localnet
         );
     }
 

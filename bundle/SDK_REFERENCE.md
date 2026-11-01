@@ -79,14 +79,14 @@ Take each single-consumer receiver before `connect()`:
 - `take_positions_snapshot_receiver()`
 - `take_system_health_receiver()`
 - `take_balance_receiver()`
-- `take_account_margin_receiver()`
+- `take_account_summary_receiver()`
 - `take_leverage_settings_receiver()`
 - `take_funding_rate_receiver()`
 - `take_error_receiver()`
 - `take_reconnect_receiver()`
 
 `BalanceUpdate` is the collateral-balance stream. `AccountSummaryUpdate`
-(alias `AccountMarginUpdate`) contains the canonical `account` separately
+contains the canonical `account` separately
 from its optional `AccountSummary`. A `null` summary means unknown, not zero.
 
 WebSocket commands:
@@ -139,7 +139,7 @@ let mut client = GodarkRestClient::builder()
 
 client.connect().await?;
 println!("account={}", client.account().expect("account after connect"));
-let account_margin = client.get_account().await?;
+let account_summary = client.get_account().await?;
 ```
 
 Authentication and identity:
@@ -200,8 +200,7 @@ Do not infer SDK support merely because an edge route exists.
   `trading_fee` is a maker rebate), `OrderStatus`, `OrderUpdateType`,
   `CancelReason`
 - Positions/account: `PositionRow`, `PositionsSnapshot`, `BalanceUpdate`,
-  `AccountSummaryUpdate`, `AccountSummary` (aliases `AccountMarginUpdate`,
-  `AccountMarginSummary`), `LeverageSettings`
+  `AccountSummaryUpdate`, `AccountSummary`, `LeverageSettings`
 - Batch/MM: `MassQuoteLegInput`, `MassQuoteAck`, `BatchCancelAck`,
   `BatchModifyLegInput`, `BatchModifyAck`, `CountAck`, `TpslAck`
 - Enums: `Side`, `OrderType`, `TimeInForce`, `StpMode`

@@ -139,7 +139,7 @@ integer price or size input; invalid strings are rejected.
 
 ## Current SDK flow
 
-`sdk/UPSTREAM_REF` is `83cb22d08f185f3c5d7de3979049c421b4b5e939`. Follow this
+`sdk/UPSTREAM_REF` records the vendored SDK commit. Follow this
 order. Environment **names** (values live in `.env`):
 
 - `GODARK_API_KEY_ID`, `GODARK_PRIVATE_KEY`, `GODARK_PRIVATE_KEY`

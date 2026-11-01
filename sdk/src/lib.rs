@@ -73,12 +73,12 @@ pub use error::GodarkError;
 pub use order_error_code::{find as find_order_error, OrderErrorEntry, ORDER_ERROR_CODES};
 pub use rest_client::{GodarkRestClient, GodarkRestClientBuilder};
 pub use types::{
-    AccountId, AccountMarginSummary, AccountMarginUpdate, AccountSummary, AccountSummaryUpdate,
-    BalanceUpdate, BatchCancelAck, BatchCancelLegResult, BatchModifyAck, BatchModifyLegInput,
-    BatchModifyLegResult, Confirmation, CountAck, FundingRateUpdate, LeverageSetting,
-    LeverageSettings, MassQuoteAck, MassQuoteLegInput, MassQuoteLegResult, OpenOrderRow,
-    OpenOrdersSnapshot, OrderAck, OrderRow, OrderUpdate, PlaceOrderOptions, PositionRow,
-    PositionsSnapshot, PositionsSnapshotSource, ReconnectEvent, SystemHealthUpdate, TpslAck,
+    AccountId, AccountSummary, AccountSummaryUpdate, BalanceUpdate, BatchCancelAck,
+    BatchCancelLegResult, BatchModifyAck, BatchModifyLegInput, BatchModifyLegResult, Confirmation,
+    CountAck, FundingRateUpdate, LeverageSetting, LeverageSettings, MassQuoteAck,
+    MassQuoteLegInput, MassQuoteLegResult, OpenOrderRow, OpenOrdersSnapshot, OrderAck, OrderRow,
+    OrderUpdate, PlaceOrderOptions, PositionRow, PositionsSnapshot, PositionsSnapshotSource,
+    ReconnectEvent, SystemHealthUpdate, TpslAck,
 };
 pub use ws_admit_error_code::{
     find as find_ws_admit_error, WsAdmitErrorEntry, WS_ADMIT_ERROR_CODES,

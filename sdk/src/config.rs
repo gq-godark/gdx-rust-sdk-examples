@@ -233,6 +233,7 @@ pub struct GodarkConfigBuilder {
     hpke_static_public_key_hex: Option<String>,
     place_order_terminal_timeout: Option<Duration>,
     explicit_symbol_map: bool,
+    explicit_decimals: HashMap<u64, InstrumentDecimals>,
 }
 
 impl GodarkConfigBuilder {
@@ -252,6 +253,7 @@ impl GodarkConfigBuilder {
             hpke_static_public_key_hex: None,
             place_order_terminal_timeout: None,
             explicit_symbol_map: false,
+            explicit_decimals: HashMap::new(),
         }
     }
 
@@ -311,9 +313,21 @@ impl GodarkConfigBuilder {
         self
     }
 
-    pub fn symbol(mut self, name: impl Into<String>, id: u64) -> Self {
-        self.explicit_symbol_map = true;
+    /// Use this instrument catalog instead of fetching `GET /api/v1/instruments`
+    /// on connect. Each call adds one symbol with its id and decimal scales; a
+    /// symbol not added here is unknown.
+    pub fn instrument(
+        mut self,
+        name: impl Into<String>,
+        id: u64,
+        decimals: crate::decimals::InstrumentDecimals,
+    ) -> Self {
+        if !self.explicit_symbol_map {
+            self.explicit_symbol_map = true;
+            self.symbol_map.clear();
+        }
         self.symbol_map.insert(name.into(), id);
+        self.explicit_decimals.insert(id, decimals);
         self
     }
 
@@ -375,7 +389,11 @@ impl GodarkConfigBuilder {
             explicit_symbol_map: self.explicit_symbol_map,
             api_key_id,
             private_key,
-            instrument_decimals: crate::instruments::offline_instrument_decimals(),
+            instrument_decimals: if self.explicit_symbol_map {
+                self.explicit_decimals
+            } else {
+                crate::instruments::offline_instrument_decimals()
+            },
         })
     }
 }
@@ -386,7 +404,7 @@ impl Default for GodarkConfigBuilder {
     }
 }
 
-fn infer_environment_from_edge_url(base: &str) -> Environment {
+pub(crate) fn infer_environment_from_edge_url(base: &str) -> Environment {
     let mut host = base.trim().to_ascii_lowercase();
     for prefix in ["https://", "http://", "wss://", "ws://"] {
         if let Some(rest) = host.strip_prefix(prefix) {
@@ -403,13 +421,15 @@ fn infer_environment_from_edge_url(base: &str) -> Environment {
     if host == "127.0.0.1" || host == "localhost" || host.ends_with(".localhost") {
         return Environment::Localnet;
     }
-    if host.contains("devnet") {
-        return Environment::Devnet;
+    if host == "godark-dex.com" || host.ends_with(".godark-dex.com") {
+        return if host.split('.').any(|label| label == "devnet") {
+            Environment::Devnet
+        } else {
+            Environment::Testnet
+        };
     }
-    if host.contains("godark-dex.com") {
-        return Environment::Testnet;
-    }
-    Environment::Testnet
+    // Unknown host: no baked pin. The caller must supply the HPKE key.
+    Environment::Localnet
 }
 
 /// Resolve a PKCS#8 PEM: constructor arg wins, then env. A path to a PEM file
@@ -749,10 +769,29 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
 -----END PRIVATE KEY-----
 ",
             )
-            .symbol("DOGE-USDC-PERP", 8)
+            .instrument(
+                "DOGE-USDC-PERP",
+                8,
+                crate::decimals::InstrumentDecimals {
+                    price_decimals: 5,
+                    quantity_decimals: 0,
+                },
+            )
             .build()
             .unwrap();
         assert_eq!(cfg.symbol_map.get("DOGE-USDC-PERP"), Some(&8));
+        assert_eq!(
+            cfg.symbol_map.len(),
+            1,
+            "an explicit catalog replaces the defaults"
+        );
+        assert_eq!(
+            cfg.instrument_decimals.get(&8),
+            Some(&crate::decimals::InstrumentDecimals {
+                price_decimals: 5,
+                quantity_decimals: 0,
+            })
+        );
     }
 
     #[test]

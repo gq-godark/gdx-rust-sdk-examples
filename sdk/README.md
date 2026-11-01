@@ -14,10 +14,7 @@ cargo test
 ```
 
 Published crate: `cargo add godark`. `build.rs` uses committed `src/generated`
-unless you regenerate. The protos come only from the pinned `gdx-proto`
-submodule (`git submodule update --init`) or from `GDX_PROTO_ROOT`; run
-`bash scripts/proto_gen.sh`. CI fails when the committed bindings differ from
-the pin.
+unless you regenerate (`bash scripts/proto_gen.sh`).
 
 ## Layout
 
@@ -125,7 +122,7 @@ feeds `take_balance_receiver()`, `pos_data` the positions stream).
 
 ## Account summary
 
-`take_account_margin_receiver()` and REST `get_account()` yield
+`take_account_summary_receiver()` and REST `get_account()` yield
 `AccountSummaryUpdate { account, server_timestamp, summary, as_of_tx }`.
 `summary` is an `AccountSummary` with decimal strings: `cash_balance`,
 `unrealized_pnl`, `equity`, `position_margin`, `order_margin`,
@@ -134,8 +131,7 @@ feeds `take_balance_receiver()`, `pos_data` the positions stream).
 `account_update` frame both feed it. A plaintext `"summary": null` means the
 totals are not known yet: `summary` is `None` and no balance update is sent.
 `as_of_tx` (also on `PositionsSnapshot`) is the count of L2 transactions
-applied when the values were computed. The old names `AccountMarginUpdate` and
-`AccountMarginSummary` remain as type aliases.
+applied when the values were computed.
 
 Prices and sizes on place / modify / mass-quote / batch-modify / TP-SL /
 `quote_notional` / `min_fill_size` / triggers are **decimal strings only**
