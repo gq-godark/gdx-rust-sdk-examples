@@ -262,7 +262,7 @@ pub enum TransportEvent {
     OpenOrdersSnapshot(Value),
     /// Cleartext `account_update` (quote risk + inventory).
     AccountUpdate(Value),
-    /// Cleartext `system_health` / `health_report`.
+    /// Cleartext `system_health`.
     SystemHealth(Value),
     EncryptedPush(Value),
     /// JSON ack or error that carries a correlation id. The client completes
@@ -769,7 +769,7 @@ impl EdgeTransport {
                     .send(TransportEvent::AccountUpdate(val.clone()))
                     .await;
             }
-            "system_health" | "health_report" => {
+            "system_health" => {
                 let _ = event_tx
                     .send(TransportEvent::SystemHealth(val.clone()))
                     .await;

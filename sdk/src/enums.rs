@@ -334,8 +334,8 @@ pub(crate) fn response_message_type_to_proto(s: &str) -> i32 {
         "open_orders_snapshot" => 4,
         "positions_snapshot" => 5,
         "balance_and_position" => 6,
-        "account_margin_update" => 7,
-        "account_update" => 7, // devnet alias
+        "account_summary_update" => 7,
+        "account_update" => 7, // core's wire name
         "mass_quote_ack" => 8,
         "batch_cancel_ack" => 9,
         "batch_modify_ack" => 10,

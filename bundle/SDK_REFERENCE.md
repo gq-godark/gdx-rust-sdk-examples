@@ -36,9 +36,7 @@ Optional overrides:
 
 - `GODARK_EDGE_URL` / `GDX_EDGE_URL`: WebSocket edge URL and REST fallback.
 - `GODARK_REST_URL` / `GDX_REST_URL`: explicit REST origin.
-- `GDX_HPKE_STATIC_PUBLIC_KEY`: 64-hex sequencer HPKE pin. Aliases:
-  `GDX_HPKE_STATIC_PUBKEY`, `GODARK_HPKE_STATIC_PUBLIC_KEY`,
-  `VITE_GDX_HPKE_STATIC_PUBKEY`.
+- `GDX_HPKE_STATIC_PUBLIC_KEY`: 64-hex sequencer HPKE pin. Also read: `GODARK_HPKE_STATIC_PUBLIC_KEY`.
 - `GODARK_ACCOUNT` / `GDX_ACCOUNT`: canonical account fallback.
 
 REST has baked Testnet and Devnet pins; Localnet REST requires an explicit pin.

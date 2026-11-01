@@ -58,7 +58,7 @@ pub fn encrypted_push_to_json(push: &edge::EncryptedEdgeResponse) -> Option<serd
         4 => "open_orders_snapshot",
         5 => "positions_snapshot",
         6 => "balance_and_position",
-        7 => "account_margin_update",
+        7 => "account_summary_update",
         8 => "mass_quote_ack",
         9 => "batch_cancel_ack",
         10 => "batch_modify_ack",

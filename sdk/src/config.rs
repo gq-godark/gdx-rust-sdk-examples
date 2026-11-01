@@ -467,9 +467,7 @@ fn resolve_account_env() -> Option<AccountId> {
 fn resolve_hpke_static_public_key_env() -> Option<String> {
     for key in &[
         "GDX_HPKE_STATIC_PUBLIC_KEY",
-        "GDX_HPKE_STATIC_PUBKEY",
         "GODARK_HPKE_STATIC_PUBLIC_KEY",
-        "VITE_GDX_HPKE_STATIC_PUBKEY",
     ] {
         if let Ok(value) = env::var(key) {
             let value = value.trim();
@@ -789,9 +787,7 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
         let _guard = ENV_LOCK.lock().unwrap();
         for key in [
             "GDX_HPKE_STATIC_PUBLIC_KEY",
-            "GDX_HPKE_STATIC_PUBKEY",
             "GODARK_HPKE_STATIC_PUBLIC_KEY",
-            "VITE_GDX_HPKE_STATIC_PUBKEY",
             "GODARK_EDGE_URL",
             "GDX_EDGE_URL",
         ] {
@@ -820,9 +816,7 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
         let _guard = ENV_LOCK.lock().unwrap();
         for key in [
             "GDX_HPKE_STATIC_PUBLIC_KEY",
-            "GDX_HPKE_STATIC_PUBKEY",
             "GODARK_HPKE_STATIC_PUBLIC_KEY",
-            "VITE_GDX_HPKE_STATIC_PUBKEY",
             "GODARK_EDGE_URL",
             "GDX_EDGE_URL",
         ] {
@@ -898,9 +892,7 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
         let _guard = ENV_LOCK.lock().unwrap();
         for key in [
             "GDX_HPKE_STATIC_PUBLIC_KEY",
-            "GDX_HPKE_STATIC_PUBKEY",
             "GODARK_HPKE_STATIC_PUBLIC_KEY",
-            "VITE_GDX_HPKE_STATIC_PUBKEY",
             "GODARK_EDGE_URL",
             "GDX_EDGE_URL",
         ] {

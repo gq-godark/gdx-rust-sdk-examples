@@ -54,8 +54,6 @@ pub fn hpke_pin() -> Option<String> {
     env_first_many(&[
         "GDX_HPKE_STATIC_PUBLIC_KEY",
         "GODARK_HPKE_STATIC_PUBLIC_KEY",
-        "GDX_HPKE_STATIC_PUBKEY",
-        "VITE_GDX_HPKE_STATIC_PUBKEY",
     ])
 }
 

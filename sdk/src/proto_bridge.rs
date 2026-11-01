@@ -547,7 +547,7 @@ fn decode_node_response_variant(
                 parse_positions_snapshot(s)?,
             ))
         }
-        "account_summary_update" | "account_margin_update" | "account_update" => {
+        "account_summary_update" | "account_update" => {
             let s = sequencer::AccountSummaryUpdate::decode(payload)?;
             Ok(NodeResponseKind::AccountMarginUpdate(
                 parse_account_margin_update(s)?,
@@ -747,8 +747,8 @@ impl NodeResponseKind {
 pub(crate) fn peek_body_correlation(data: &[u8], expected: Option<&str>) -> Option<Vec<u8>> {
     let expected = expected.map(|raw| {
         let normalized = raw.trim().replace('-', "_").to_ascii_lowercase();
-        if normalized == "account_margin" || normalized == "account_update" {
-            "account_margin_update".to_string()
+        if normalized == "account_update" {
+            "account_summary_update".to_string()
         } else {
             normalized
         }
@@ -788,8 +788,8 @@ pub fn parse_node_response_with_expected(
 ) -> Result<NodeResponseKind, GodarkError> {
     let expected = expected.map(|s| {
         let s = s.trim().replace('-', "_").to_ascii_lowercase();
-        if s == "account_margin" || s == "account_update" {
-            "account_margin_update".to_string()
+        if s == "account_update" {
+            "account_summary_update".to_string()
         } else {
             s
         }
@@ -1240,11 +1240,11 @@ pub fn parse_sequencer_to_edge_message(
                 ps,
             )?))
         }
-        "system_health" | "health_report" => {
+        "system_health" => {
             let h = health::HealthReport::decode(data)?;
             Ok(EdgeMessage::SystemHealth(parse_system_health(h)))
         }
-        "account_summary_update" | "account_margin_update" | "account_update" => {
+        "account_summary_update" | "account_update" => {
             let a = sequencer::AccountSummaryUpdate::decode(data)?;
             Ok(EdgeMessage::AccountMarginUpdate(
                 parse_account_margin_update(a)?,

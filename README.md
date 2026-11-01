@@ -58,7 +58,7 @@ Required keys:
 Optional:
 
 - `GODARK_EDGE_URL` — override the edge URL (default: public testnet `wss://api.godark-dex.com` via the SDK Testnet environment preset).
-- `GDX_HPKE_STATIC_PUBLIC_KEY` — sequencer HPKE static public key (64 hex). Required for **localnet/devnet** encrypted trading Aliases: `GDX_HPKE_STATIC_PUBKEY`, `GODARK_HPKE_STATIC_PUBLIC_KEY`, `VITE_GDX_HPKE_STATIC_PUBKEY`.
+- `GDX_HPKE_STATIC_PUBLIC_KEY` — sequencer HPKE static public key (64 hex). Required for **localnet/devnet** encrypted trading. Also read: `GODARK_HPKE_STATIC_PUBLIC_KEY`.
 - `GODARK_ACCOUNT` — 32-byte account encoded as base58; only needed when
   the login reply does not return `account`.
 
@@ -75,7 +75,7 @@ GDX_HPKE_STATIC_PUBLIC_KEY=1d61f116451fdfda1aa4aaf50b7200c3b362d0445bfa2d7ef1f80
 gdx fund <base58-32-byte-account>
 ```
 
-Copy `VITE_GDX_HPKE_STATIC_PUBKEY` from `gdx-web/.env.localnet` if your pin differs.
+Set `GDX_HPKE_STATIC_PUBLIC_KEY` to the localnet sequencer key if your pin differs.
 
 ## Install
 

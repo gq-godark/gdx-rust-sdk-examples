@@ -159,9 +159,7 @@ pub(crate) fn resolve_rest_hpke_pin(explicit: Option<String>, env: Environment) 
     }
     for key in &[
         "GDX_HPKE_STATIC_PUBLIC_KEY",
-        "GDX_HPKE_STATIC_PUBKEY",
         "GODARK_HPKE_STATIC_PUBLIC_KEY",
-        "VITE_GDX_HPKE_STATIC_PUBKEY",
     ] {
         if let Ok(value) = std::env::var(key) {
             let value = value.trim();
@@ -761,7 +759,7 @@ impl GodarkRestClient {
             .await?
         {
             proto_bridge::NodeResponseKind::AccountMarginUpdate(s) => Ok(s),
-            other => Err(snapshot_rpc_error(other, "account_margin_update")),
+            other => Err(snapshot_rpc_error(other, "account_summary_update")),
         }
     }
 
@@ -1425,9 +1423,7 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
         let _guard = ENV_LOCK.lock().unwrap();
         let saved = clear_env(&[
             "GDX_HPKE_STATIC_PUBLIC_KEY",
-            "GDX_HPKE_STATIC_PUBKEY",
             "GODARK_HPKE_STATIC_PUBLIC_KEY",
-            "VITE_GDX_HPKE_STATIC_PUBKEY",
         ]);
         assert_eq!(
             resolve_rest_hpke_pin(None, Environment::Testnet).as_deref(),
@@ -1446,9 +1442,7 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
         let _guard = ENV_LOCK.lock().unwrap();
         let saved = clear_env(&[
             "GDX_HPKE_STATIC_PUBLIC_KEY",
-            "GDX_HPKE_STATIC_PUBKEY",
             "GODARK_HPKE_STATIC_PUBLIC_KEY",
-            "VITE_GDX_HPKE_STATIC_PUBKEY",
         ]);
         std::env::set_var("GDX_HPKE_STATIC_PUBLIC_KEY", "aa".repeat(32));
         assert_eq!(
@@ -1472,9 +1466,7 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
             "GDX_EDGE_URL",
             "GODARK_BASE_URL",
             "GDX_HPKE_STATIC_PUBLIC_KEY",
-            "GDX_HPKE_STATIC_PUBKEY",
             "GODARK_HPKE_STATIC_PUBLIC_KEY",
-            "VITE_GDX_HPKE_STATIC_PUBKEY",
         ]);
         let c = GodarkRestClient::builder()
             .api_key_id("gdk_00112233445566778899aabbccddeeff")
@@ -1499,9 +1491,7 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
         let _guard = ENV_LOCK.lock().unwrap();
         let saved = clear_env(&[
             "GDX_HPKE_STATIC_PUBLIC_KEY",
-            "GDX_HPKE_STATIC_PUBKEY",
             "GODARK_HPKE_STATIC_PUBLIC_KEY",
-            "VITE_GDX_HPKE_STATIC_PUBKEY",
         ]);
         let c = GodarkRestClient::builder()
             .api_key_id("gdk_00112233445566778899aabbccddeeff")
@@ -1528,9 +1518,7 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
             "GDX_EDGE_URL",
             "GODARK_BASE_URL",
             "GDX_HPKE_STATIC_PUBLIC_KEY",
-            "GDX_HPKE_STATIC_PUBKEY",
             "GODARK_HPKE_STATIC_PUBLIC_KEY",
-            "VITE_GDX_HPKE_STATIC_PUBKEY",
         ]);
         let c = GodarkRestClient::builder()
             .environment(Environment::Devnet)

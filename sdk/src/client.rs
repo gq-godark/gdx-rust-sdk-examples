@@ -2394,7 +2394,7 @@ fn order_not_found_as_absent(err: GodarkError) -> GodarkError {
 
 fn parse_cleartext_system_health(msg: &Value) -> Option<SystemHealthUpdate> {
     let kind = msg.get("type").and_then(Value::as_str)?;
-    if kind != "system_health" && kind != "health_report" {
+    if kind != "system_health" {
         return None;
     }
     Some(SystemHealthUpdate {

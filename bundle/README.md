@@ -49,8 +49,7 @@ Optional override:
 
 - `GODARK_EDGE_URL` — override the edge URL (default: public testnet `wss://api.godark-dex.com` via the SDK Testnet environment preset).
 - `GDX_HPKE_STATIC_PUBLIC_KEY` — sequencer HPKE static public key (64 hex).
-  Required for localnet/devnet. Aliases: `GDX_HPKE_STATIC_PUBKEY`,
-  `GODARK_HPKE_STATIC_PUBLIC_KEY`, `VITE_GDX_HPKE_STATIC_PUBKEY`.
+  Required for localnet/devnet. Also read: `GODARK_HPKE_STATIC_PUBLIC_KEY`.
 - `GODARK_ACCOUNT` — 32-byte account encoded as base58; only needed for local
   static-key authentication when the login response omits `account`.
 
