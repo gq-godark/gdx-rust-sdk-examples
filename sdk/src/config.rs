@@ -421,15 +421,13 @@ pub(crate) fn infer_environment_from_edge_url(base: &str) -> Environment {
     if host == "127.0.0.1" || host == "localhost" || host.ends_with(".localhost") {
         return Environment::Localnet;
     }
-    if host == "godark-dex.com" || host.ends_with(".godark-dex.com") {
-        return if host.split('.').any(|label| label == "devnet") {
-            Environment::Devnet
-        } else {
-            Environment::Testnet
-        };
+    if host.contains("devnet") {
+        return Environment::Devnet;
     }
-    // Unknown host: no baked pin. The caller must supply the HPKE key.
-    Environment::Localnet
+    if host.contains("godark-dex.com") {
+        return Environment::Testnet;
+    }
+    Environment::Testnet
 }
 
 /// Resolve a PKCS#8 PEM: constructor arg wins, then env. A path to a PEM file

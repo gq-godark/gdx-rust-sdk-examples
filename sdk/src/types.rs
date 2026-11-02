@@ -99,7 +99,7 @@ pub enum ReconnectEvent {
     Failed { error: String },
 }
 
-/// One row from `GET /api/v1/leverage` — per-symbol leverage setting.
+/// One per-symbol leverage setting from a `leverage_settings` push.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeverageSetting {
     pub symbol_id: u64,
@@ -326,6 +326,14 @@ pub struct OrderUpdate {
     /// Child venue id when a stop parent becomes `TRIGGERED`.
     #[serde(default)]
     pub triggered_order_id: Option<String>,
+    #[serde(default)]
+    pub take_profit: Option<String>,
+    #[serde(default)]
+    pub stop_loss: Option<String>,
+    #[serde(default)]
+    pub trigger_price: Option<String>,
+    #[serde(default)]
+    pub peg_offset_bps: Option<i32>,
 }
 
 /// Sequencer trading-collateral snapshot (`BalanceUpdateMessage`).
@@ -374,6 +382,12 @@ pub struct PositionRow {
     pub notional: Option<String>,
     /// Pyth `publish_time` for `mark_price` (seconds since epoch).
     pub mark_publish_time_sec: Option<u64>,
+    /// Active take-profit on this position, decimal string.
+    #[serde(default)]
+    pub take_profit: Option<String>,
+    /// Active stop-loss on this position, decimal string.
+    #[serde(default)]
+    pub stop_loss: Option<String>,
 }
 
 /// Full per-user positions batch sent by the sequencer (initial /
@@ -598,6 +612,10 @@ mod tests {
             trading_fee: Some("-0.125".to_string()),
             realized_pnl: Some("12.50".to_string()),
             triggered_order_id: None,
+            take_profit: None,
+            stop_loss: None,
+            trigger_price: None,
+            peg_offset_bps: None,
         };
         assert_eq!(u.order_id, "o1");
         assert_eq!(u.account, AccountId::default());
@@ -660,6 +678,10 @@ mod tests {
             trading_fee: None,
             realized_pnl: None,
             triggered_order_id: None,
+            take_profit: None,
+            stop_loss: None,
+            trigger_price: None,
+            peg_offset_bps: None,
         };
         let _ = ou.clone();
         let _ = format!("{:?}", ou);

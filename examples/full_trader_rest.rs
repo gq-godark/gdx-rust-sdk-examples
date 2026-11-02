@@ -1,6 +1,6 @@
 //! REST-only trader demo — auth, snapshots, then one post-only limit.
 //!
-//! Places a post-only BUY at least 500 below the live mark, size 0.001,
+//! Places a post-only BUY at least 500 below the live mark, size 0.01,
 //! modifies it further away, waits, and cancels that order id. No MARKET,
 //! IOC, or non-post-only order. Exits before sending if no mark is available.
 //!

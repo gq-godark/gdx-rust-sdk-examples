@@ -14,7 +14,7 @@ use godark::{
 
 pub const SYMBOL: &str = "BTC-USDC-PERP";
 pub const BTC_SYMBOL_ID: u64 = 1;
-/// Sample size cap: at most 0.001, at most 4 decimal places.
+/// Sample size: 0.01, at most 4 decimal places.
 pub const QTY: &str = "0.01";
 const OFFSET: u64 = 500;
 

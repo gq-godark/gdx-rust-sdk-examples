@@ -253,4 +253,50 @@ mod tests {
         let ct2 = server.seal_s2c(&nonce2, b"rh", b"ack").unwrap();
         assert_eq!(client.open_s2c(&nonce2, b"rh", &ct2).unwrap(), b"ack");
     }
+    fn golden() -> serde_json::Value {
+        serde_json::from_str(include_str!("../tests/golden/vectors.json")).unwrap()
+    }
+
+    fn unhex(s: &serde_json::Value) -> Vec<u8> {
+        hex::decode(s.as_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn golden_vectors() {
+        let v = golden();
+        for c in v["nonce_from_u64"].as_array().unwrap() {
+            let n: u64 = c["counter"].as_str().unwrap().parse().unwrap();
+            assert_eq!(hex::encode(nonce_from_u64(n)), c["nonce"].as_str().unwrap());
+        }
+        let account = |x: &serde_json::Value| {
+            AccountId::from_bytes(unhex(x).try_into().expect("32-byte account"))
+        };
+        let c = &v["info_for_conn"];
+        let info = info_for_conn(account(&c["account"]), c["conn_id"].as_u64().unwrap());
+        assert_eq!(hex::encode(info), c["info"].as_str().unwrap());
+        let r = &v["info_for_rest_request"];
+        let info = info_for_rest_request(account(&r["account"]), r["request_id"].as_u64().unwrap());
+        assert_eq!(hex::encode(info), r["info"].as_str().unwrap());
+
+        let g = &v["aes_gcm"];
+        let s = SealedSession::from_exported_keys(
+            unhex(&g["k_c2s"]).try_into().unwrap(),
+            unhex(&g["k_s2c"]).try_into().unwrap(),
+        );
+        let nonce = nonce_from_u64(g["counter"].as_u64().unwrap());
+        let (aad, pt) = (unhex(&g["aad"]), unhex(&g["plaintext"]));
+        assert_eq!(
+            hex::encode(s.seal_c2s(&nonce, &aad, &pt).unwrap()),
+            g["c2s_ciphertext"].as_str().unwrap()
+        );
+        assert_eq!(
+            hex::encode(s.seal_s2c(&nonce, &aad, &pt).unwrap()),
+            g["s2c_ciphertext"].as_str().unwrap()
+        );
+        assert_eq!(
+            s.open_s2c(&nonce, &aad, &unhex(&g["s2c_ciphertext"]))
+                .unwrap(),
+            pt
+        );
+    }
 }

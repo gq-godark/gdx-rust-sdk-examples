@@ -265,14 +265,23 @@ pub(crate) fn parse_retry_after_value(raw: &str) -> Option<u64> {
 }
 
 fn data_clone_from_env(v: &Value) -> Result<Value> {
-    let data = unwrap_envelope(v).map_err(|e| {
-        GodarkError::Authentication(format!(
-            "REST code={} {}",
-            e.code,
-            e.message.unwrap_or_default()
-        ))
-    })?;
+    let data = unwrap_envelope(v).map_err(envelope_error)?;
     Ok(data.clone())
+}
+
+/// A non-zero envelope code keeps its meaning: an order code maps through the
+/// catalog. A 2xx reply with no data object is not a definitive answer.
+fn envelope_error(e: RestEnvelopeError) -> GodarkError {
+    if e.code == 1500 {
+        return GodarkError::Connection(format!(
+            "REST reply has no data object: {}",
+            e.message.unwrap_or_default()
+        ));
+    }
+    crate::order_error_code::make_order_error_from_code(
+        Some(u32::from(e.code)),
+        e.message.as_deref(),
+    )
 }
 
 async fn parse_ok_json(r: reqwest::Response) -> Result<Value> {
@@ -328,5 +337,30 @@ mod tests {
             sign_request(&key, 1_700_000_000_000, "POST", "/api/v1/orders?x=1", b"{}"),
             sig
         );
+    }
+}
+
+#[cfg(test)]
+mod envelope_error_tests {
+    use super::*;
+
+    #[test]
+    fn an_envelope_code_keeps_its_meaning() {
+        let not_found =
+            data_clone_from_env(&serde_json::json!({"code": 2003, "message": "missing"}));
+        match not_found {
+            Err(GodarkError::Order { error_code, .. }) => {
+                assert_eq!(error_code.as_deref(), Some("ORDER_NOT_FOUND"));
+            }
+            other => panic!("2003: {other:?}"),
+        }
+        let missing = data_clone_from_env(&serde_json::json!({"code": 0}));
+        assert!(
+            matches!(missing, Err(GodarkError::Connection(_))),
+            "{missing:?}"
+        );
+        assert!(crate::order_recovery::outcome_is_unconfirmed(
+            &missing.unwrap_err()
+        ));
     }
 }

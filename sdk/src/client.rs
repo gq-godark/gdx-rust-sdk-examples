@@ -2405,7 +2405,7 @@ fn observe_place_order_update(state: &Arc<Mutex<PlaceOutcomeState>>, update: &Or
 /// The edge can answer a WebSocket Get Order miss with a cleartext
 /// `ORDER_NOT_FOUND` error before the sealed 2003 ack. Both are the same
 /// sequencer answer, so it is the single not-found result.
-fn order_not_found_as_absent(err: GodarkError) -> GodarkError {
+pub(crate) fn order_not_found_as_absent(err: GodarkError) -> GodarkError {
     match err {
         GodarkError::Order {
             error_code: Some(ref code),
@@ -2614,6 +2614,10 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
             trading_fee: None,
             realized_pnl: None,
             triggered_order_id: None,
+            take_profit: None,
+            stop_loss: None,
+            trigger_price: None,
+            peg_offset_bps: None,
         };
         observe_place_order_update(&client.place_outcomes, &update);
         let got = client
@@ -2658,6 +2662,10 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
                 trading_fee: None,
                 realized_pnl: None,
                 triggered_order_id: None,
+                take_profit: None,
+                stop_loss: None,
+                trigger_price: None,
+                peg_offset_bps: None,
             });
         }
         fail_place_outcome_waiters(&client.place_outcomes, "disconnected while waiting");
@@ -2741,6 +2749,10 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
             trading_fee: None,
             realized_pnl: None,
             triggered_order_id: None,
+            take_profit: None,
+            stop_loss: None,
+            trigger_price: None,
+            peg_offset_bps: None,
         };
         assert!(!is_terminal_place_update(&base));
         for update_type in [

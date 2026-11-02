@@ -148,7 +148,20 @@ mod tests {
 
     #[test]
     fn retail_trade_catalog_omits_frozen_mpc_era_codes() {
-        assert_eq!(ORDER_ERROR_CODES.len(), 44);
+        assert_eq!(ORDER_ERROR_CODES.len(), 47);
+        for (code, symbolic) in [
+            (2038, "REDUCE_ONLY_MODE"),
+            (2040, "CLIENT_ID_LIMIT_EXCEEDED"),
+            (3016, "ACCOUNT_BACKLOG_FULL"),
+        ] {
+            assert_eq!(find(code).map(|e| e.symbolic), Some(symbolic));
+            match make_order_error_from_json(None, Some(code.to_string())) {
+                GodarkError::Order { error_code, .. } => {
+                    assert_eq!(error_code.as_deref(), Some(symbolic));
+                }
+                other => panic!("{code}: {other:?}"),
+            }
+        }
         for code in [1001, 1006, 3001, 3013] {
             assert!(
                 find(code).is_none(),

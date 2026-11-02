@@ -73,6 +73,14 @@ pub const ORDER_ERROR_REASONS: &[(&str, &str)] = &[
     ("ORACLE_UNAVAILABLE", "oracle price unavailable"),
     ("REVERSE_NO_POSITION", "no position to reverse"),
     (
+        "REDUCE_ONLY_MODE",
+        "only position-reducing orders are allowed",
+    ),
+    (
+        "CLIENT_ID_LIMIT_EXCEEDED",
+        "too many client order ids are still reserved",
+    ),
+    (
         "PRICE_BEYOND_BANKRUPTCY",
         "order would trade the isolated position past its bankruptcy price",
     ),
@@ -105,6 +113,10 @@ pub const ORDER_ERROR_REASONS: &[(&str, &str)] = &[
     (
         "REQUEST_TYPE_MISMATCH",
         "header request_type does not match decrypted body",
+    ),
+    (
+        "ACCOUNT_BACKLOG_FULL",
+        "account order backlog is full for this market",
     ),
     ("EPOCH_STALE", "fencing epoch is stale"),
     ("INTERNAL_ERROR", "internal processing error"),

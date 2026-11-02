@@ -17,6 +17,8 @@ pub enum OrderType {
     Peg,
     StopMarket,
     StopLimit,
+    /// An order type this SDK does not know; never sent.
+    Unspecified,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -25,6 +27,8 @@ pub enum TimeInForce {
     Ioc,
     Fok,
     Gtd,
+    /// A time in force this SDK does not know; never sent.
+    Unspecified,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -36,6 +40,8 @@ pub enum OrderStatus {
     Rejected,
     /// Stop parent after the child was spawned. Terminal, and a successful place.
     Triggered,
+    /// A status this SDK does not know.
+    Unspecified,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -50,6 +56,8 @@ pub enum OrderUpdateType {
     ModifyRejected,
     /// Received and recorded by the sequencer; validation pending, not on the book.
     Ack,
+    /// An update type this SDK does not know. It confirms nothing.
+    Unspecified,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -117,7 +125,7 @@ impl OrderType {
             3 => Self::Peg,
             4 => Self::StopMarket,
             5 => Self::StopLimit,
-            _ => Self::Limit,
+            _ => Self::Unspecified,
         }
     }
 
@@ -128,6 +136,7 @@ impl OrderType {
             Self::Peg => 3,
             Self::StopMarket => 4,
             Self::StopLimit => 5,
+            Self::Unspecified => 0,
         }
     }
 }
@@ -139,7 +148,7 @@ impl TimeInForce {
             2 => Self::Ioc,
             3 => Self::Fok,
             4 => Self::Gtd,
-            _ => Self::Gtc,
+            _ => Self::Unspecified,
         }
     }
 
@@ -149,6 +158,7 @@ impl TimeInForce {
             Self::Ioc => 2,
             Self::Fok => 3,
             Self::Gtd => 4,
+            Self::Unspecified => 0,
         }
     }
 }
@@ -162,7 +172,7 @@ impl OrderStatus {
             4 => Self::Cancelled,
             5 => Self::Rejected,
             6 => Self::Triggered,
-            _ => Self::New,
+            _ => Self::Unspecified,
         }
     }
 
@@ -174,6 +184,7 @@ impl OrderStatus {
             Self::Cancelled => 4,
             Self::Rejected => 5,
             Self::Triggered => 6,
+            Self::Unspecified => 0,
         }
     }
 }
@@ -190,7 +201,7 @@ impl OrderUpdateType {
             7 => Self::CancelRejected,
             8 => Self::ModifyRejected,
             9 => Self::Ack,
-            _ => Self::Open,
+            _ => Self::Unspecified,
         }
     }
 
@@ -205,6 +216,7 @@ impl OrderUpdateType {
             Self::CancelRejected => 7,
             Self::ModifyRejected => 8,
             Self::Ack => 9,
+            Self::Unspecified => 0,
         }
     }
 }
@@ -444,6 +456,16 @@ mod tests {
     fn test_unknown_side_is_unspecified_not_buy() {
         assert_eq!(Side::from_proto(99), Side::Unspecified);
         assert_eq!(Side::from_proto(0), Side::Unspecified);
+    }
+
+    #[test]
+    fn test_unknown_wire_values_are_unspecified_never_guessed() {
+        for v in [0, 99] {
+            assert_eq!(OrderType::from_proto(v), OrderType::Unspecified);
+            assert_eq!(TimeInForce::from_proto(v), TimeInForce::Unspecified);
+            assert_eq!(OrderStatus::from_proto(v), OrderStatus::Unspecified);
+            assert_eq!(OrderUpdateType::from_proto(v), OrderUpdateType::Unspecified);
+        }
     }
 
     #[test]

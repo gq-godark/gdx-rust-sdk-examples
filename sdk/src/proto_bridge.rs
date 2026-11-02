@@ -980,6 +980,10 @@ pub fn parse_order_update(data: &[u8]) -> Result<OrderUpdate, GodarkError> {
         trading_fee: msg.trading_fee,
         realized_pnl: msg.realized_pnl,
         triggered_order_id: msg.triggered_order_id.map(|id| id.to_string()),
+        take_profit: msg.take_profit,
+        stop_loss: msg.stop_loss,
+        trigger_price: msg.trigger_price,
+        peg_offset_bps: msg.peg_offset_bps,
     })
 }
 
@@ -1099,6 +1103,8 @@ fn parse_position_row(row: sequencer::PositionRow) -> PositionRow {
         unrealized_pnl: row.unrealized_pnl,
         notional: row.notional,
         mark_publish_time_sec: row.mark_publish_time_sec,
+        take_profit: row.take_profit,
+        stop_loss: row.stop_loss,
     }
 }
 
@@ -2080,6 +2086,17 @@ mod tests {
     }
 
     #[test]
+    fn golden_correlation_byte_order() {
+        let v: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/golden/vectors.json")).unwrap();
+        let be = hex::decode(v["correlation"]["header_be"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            hex::encode(correlation_id_body_bytes(&be)),
+            v["correlation"]["body_le"].as_str().unwrap()
+        );
+    }
+
+    #[test]
     fn test_open_order_row_keeps_every_proto_field() {
         let row = parse_open_order_row(sequencer::OpenOrderRow {
             order_id: 8,
@@ -2896,5 +2913,37 @@ mod tests {
             ..Default::default()
         };
         assert!(parse_open_orders_snapshot(msg).is_err());
+    }
+}
+
+#[cfg(test)]
+mod dropped_field_tests {
+    use super::*;
+
+    #[test]
+    fn order_update_and_position_keep_tpsl_trigger_and_peg() {
+        let msg = sequencer::OrderUpdateMessage {
+            order_id: 5,
+            account: vec![0; 32],
+            take_profit: Some("70000".into()),
+            stop_loss: Some("60000".into()),
+            trigger_price: Some("65000".into()),
+            peg_offset_bps: Some(-15),
+            ..Default::default()
+        };
+        let update = parse_order_update(&msg.encode_to_vec()).unwrap();
+        assert_eq!(update.take_profit.as_deref(), Some("70000"));
+        assert_eq!(update.stop_loss.as_deref(), Some("60000"));
+        assert_eq!(update.trigger_price.as_deref(), Some("65000"));
+        assert_eq!(update.peg_offset_bps, Some(-15));
+        assert_eq!(update.status, OrderStatus::Unspecified);
+        let row = parse_position_row(sequencer::PositionRow {
+            symbol_id: 1,
+            take_profit: Some("72000".into()),
+            stop_loss: Some("61000".into()),
+            ..Default::default()
+        });
+        assert_eq!(row.take_profit.as_deref(), Some("72000"));
+        assert_eq!(row.stop_loss.as_deref(), Some("61000"));
     }
 }

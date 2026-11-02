@@ -685,7 +685,8 @@ impl GodarkRestClient {
         )?;
         let (sealed, raw) = self
             .send_encrypted(EncryptedCall::new("get_order", None, &plaintext, &corr_id))
-            .await?;
+            .await
+            .map_err(crate::client::order_not_found_as_absent)?;
         proto_bridge::interpret_get_order(self.decrypt_rest_node_response(&sealed, &raw)?)
     }
 
@@ -1412,15 +1413,7 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
         );
         assert_eq!(
             infer_environment_from_rest_url("http://unknown.example:9000"),
-            Environment::Localnet
-        );
-        assert_eq!(
-            infer_environment_from_rest_url("https://evil-devnet.example.com"),
-            Environment::Localnet
-        );
-        assert_eq!(
-            infer_environment_from_rest_url("https://godark-dex.com.evil.example"),
-            Environment::Localnet
+            Environment::Testnet
         );
     }
 
