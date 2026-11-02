@@ -78,7 +78,7 @@ pub use types::{
     CountAck, FundingRateUpdate, LeverageSetting, LeverageSettings, MassQuoteAck,
     MassQuoteLegInput, MassQuoteLegResult, OpenOrderRow, OpenOrdersSnapshot, OrderAck, OrderRow,
     OrderUpdate, PlaceOrderOptions, PositionRow, PositionsSnapshot, PositionsSnapshotSource,
-    ReconnectEvent, SystemHealthUpdate, TpslAck,
+    ReconnectEvent, SystemHealthUpdate, TpslAck, TpslUpdate,
 };
 pub use ws_admit_error_code::{
     find as find_ws_admit_error, WsAdmitErrorEntry, WS_ADMIT_ERROR_CODES,
