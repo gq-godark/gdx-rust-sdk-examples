@@ -10,14 +10,13 @@ use crate::enums::{
     self, CancelReason, OrderStatus, OrderType, OrderUpdateType, Side, TimeInForce,
 };
 use crate::error::GodarkError;
+use crate::generated::common::v1 as pb;
 use crate::generated::edge::v1 as edge;
-use crate::generated::health::v1 as health;
 use crate::generated::sequencer::v1 as sequencer;
 use crate::types::{
-    AccountId, AccountSummary, AccountSummaryUpdate, BalanceUpdate, CountAck, FundingRateUpdate,
-    LeverageSetting, LeverageSettings, OpenOrderRow, OpenOrdersSnapshot, OrderRow, OrderUpdate,
-    PlaceOrderOptions, PositionRow, PositionsSnapshot, PositionsSnapshotSource, SystemHealthUpdate,
-    TpslAck, TpslUpdate,
+    AccountId, AccountSummary, AccountSummaryUpdate, CountAck, FundingRateUpdate, LeverageSetting,
+    LeverageSettings, OpenOrderRow, OpenOrdersSnapshot, OrderRow, OrderUpdate, PlaceOrderOptions,
+    PositionRow, PositionsSnapshot, PositionsSnapshotSource, TpslAck, TpslUpdate,
 };
 
 /// Encode a correlation id (16 raw UUID bytes, big-endian layout) as the
@@ -117,7 +116,6 @@ pub fn build_place_order_proto(
         stop_loss_price: normalize_opt_price(options.stop_loss_price.as_deref(), decimals)?,
         take_profit_price: normalize_opt_price(options.take_profit_price.as_deref(), decimals)?,
         peg_offset_bps: options.peg_offset_bps,
-        trigger_price: normalize_opt_price(options.trigger_price.as_deref(), decimals)?,
         slippage_bps: options.slippage_bps,
         client_order_id: normalize_client_order_id(options.client_order_id.as_deref())?,
     };
@@ -246,7 +244,6 @@ pub fn build_modify_order_proto(
     symbol_id: u64,
     new_price: Option<&str>,
     new_quantity: Option<&str>,
-    new_trigger_price: Option<&str>,
     correlation_id_bytes: &[u8],
     decimals: InstrumentDecimals,
 ) -> Result<Vec<u8>, GodarkError> {
@@ -257,7 +254,6 @@ pub fn build_modify_order_proto(
         new_quantity: normalize_opt_quantity(new_quantity, decimals)?,
         correlation_id: correlation_id_body_bytes(correlation_id_bytes),
         account: account.to_vec(),
-        new_trigger_price: normalize_opt_price(new_trigger_price, decimals)?,
     };
     Ok(modify.encode_to_vec())
 }
@@ -849,7 +845,6 @@ fn parse_order_row(row: sequencer::OrderRow) -> OrderRow {
         tpsl_status: row.tpsl_status,
         close_reason: row.close_reason,
         peg_offset_bps: row.peg_offset_bps,
-        trigger_price: row.trigger_price,
         avg_fill_price: row.avg_fill_price,
         cancel_reason: row.cancel_reason.and_then(CancelReason::from_proto),
         reject_reason_code: row.reject_reason_code,
@@ -857,7 +852,6 @@ fn parse_order_row(row: sequencer::OrderRow) -> OrderRow {
         trading_fee: row.trading_fee,
         terminal_timestamp: row.terminal_timestamp,
         client_order_id: row.client_order_id,
-        triggered_order_id: row.triggered_order_id.map(|id| id.to_string()),
     }
 }
 
@@ -979,10 +973,8 @@ pub fn parse_order_update(data: &[u8]) -> Result<OrderUpdate, GodarkError> {
         avg_fill_price: msg.avg_fill_price,
         trading_fee: msg.trading_fee,
         realized_pnl: msg.realized_pnl,
-        triggered_order_id: msg.triggered_order_id.map(|id| id.to_string()),
         take_profit: msg.take_profit,
         stop_loss: msg.stop_loss,
-        trigger_price: msg.trigger_price,
         peg_offset_bps: msg.peg_offset_bps,
     })
 }
@@ -998,12 +990,7 @@ pub fn parse_order_update(data: &[u8]) -> Result<OrderUpdate, GodarkError> {
 pub enum EdgeMessage {
     OrderUpdate(OrderUpdate),
     PositionsSnapshot(PositionsSnapshot),
-    SystemHealth(SystemHealthUpdate),
     AccountSummaryUpdate(AccountSummaryUpdate),
-    BalanceAndPosition {
-        balance: Option<BalanceUpdate>,
-        positions: Option<PositionsSnapshot>,
-    },
     LeverageSettings(LeverageSettings),
     TpslUpdate(TpslUpdate),
     /// Recognized proto variant that this SDK build doesn't decode.
@@ -1011,23 +998,19 @@ pub enum EdgeMessage {
 }
 
 fn parse_tpsl_update(u: sequencer::TpslUpdate) -> TpslUpdate {
-    let status = match u.status {
-        1 => Some("PENDING"),
-        2 => Some("ACTIVE"),
-        3 => Some("TRIGGERED"),
-        4 => Some("CANCELLED"),
-        _ => None,
-    };
-    let fired_leg = match u.fired_leg {
-        Some(1) => Some("TAKE_PROFIT"),
-        Some(2) => Some("STOP_LOSS"),
-        _ => None,
-    };
-    let kind = match u.kind {
-        1 => Some("ORDER"),
-        2 => Some("POSITION"),
-        _ => None,
-    };
+    let status = pb::TpslStatus::try_from(u.status)
+        .ok()
+        .filter(|s| *s != pb::TpslStatus::Unspecified)
+        .map(|s| s.as_str_name().trim_start_matches("TPSL_STATUS_"));
+    let fired_leg = u
+        .fired_leg
+        .and_then(|v| pb::TpslLeg::try_from(v).ok())
+        .filter(|l| *l != pb::TpslLeg::Unspecified)
+        .map(|l| l.as_str_name().trim_start_matches("TPSL_LEG_"));
+    let kind = pb::TpslKind::try_from(u.kind)
+        .ok()
+        .filter(|k| *k != pb::TpslKind::Unspecified)
+        .map(|k| k.as_str_name().trim_start_matches("TPSL_KIND_"));
     TpslUpdate {
         parent_order_id: u.parent_order_id.to_string(),
         account: account_from_bytes(&u.account)
@@ -1045,10 +1028,10 @@ fn parse_tpsl_update(u: sequencer::TpslUpdate) -> TpslUpdate {
 }
 
 fn parse_positions_snapshot_source(value: i32) -> PositionsSnapshotSource {
-    match value {
-        1 => PositionsSnapshotSource::Initial,
-        2 => PositionsSnapshotSource::Periodic,
-        3 => PositionsSnapshotSource::Event,
+    match pb::PositionsSnapshotSource::try_from(value) {
+        Ok(pb::PositionsSnapshotSource::Initial) => PositionsSnapshotSource::Initial,
+        Ok(pb::PositionsSnapshotSource::Periodic) => PositionsSnapshotSource::Periodic,
+        Ok(pb::PositionsSnapshotSource::Event) => PositionsSnapshotSource::Event,
         _ => PositionsSnapshotSource::Unspecified,
     }
 }
@@ -1088,7 +1071,6 @@ fn parse_open_order_row(row: sequencer::OpenOrderRow) -> OpenOrderRow {
         tpsl_status: row.tpsl_status,
         close_reason: row.close_reason,
         peg_offset_bps: row.peg_offset_bps,
-        trigger_price: row.trigger_price,
     }
 }
 
@@ -1118,31 +1100,6 @@ pub fn parse_positions_snapshot(
         source: parse_positions_snapshot_source(msg.source),
         correlation_id: msg.correlation_id.as_deref().map(correlation_id_to_u128),
         as_of_tx: msg.as_of_tx,
-    })
-}
-
-pub fn parse_system_health(msg: health::HealthReport) -> SystemHealthUpdate {
-    SystemHealthUpdate {
-        component_id: msg.component_id,
-        state: msg.state,
-        serving: msg.serving,
-        cause: msg.cause,
-        updated_at_nanos: msg.updated_at_nanos,
-        sequence: msg.sequence,
-        schema_version: msg.schema_version,
-    }
-}
-
-pub fn parse_balance_update(
-    msg: sequencer::BalanceUpdateMessage,
-) -> Result<BalanceUpdate, GodarkError> {
-    Ok(BalanceUpdate {
-        account: account_from_bytes(&msg.account)?,
-        balance_raw: msg.balance_raw,
-        timestamp: msg.timestamp,
-        balance: msg.balance,
-        signed_balance_8dp: msg.signed_balance_8dp,
-        free_collateral_8dp: msg.free_collateral_8dp,
     })
 }
 
@@ -1241,22 +1198,11 @@ pub fn parse_sequencer_to_edge_message(
                 ps,
             )?))
         }
-        "system_health" => {
-            let h = health::HealthReport::decode(data)?;
-            Ok(EdgeMessage::SystemHealth(parse_system_health(h)))
-        }
         "account_update" => {
             let a = sequencer::AccountSummaryUpdate::decode(data)?;
             Ok(EdgeMessage::AccountSummaryUpdate(
                 parse_account_summary_update(a)?,
             ))
-        }
-        "balance_and_position" => {
-            let bp = sequencer::BalanceAndPosition::decode(data)?;
-            Ok(EdgeMessage::BalanceAndPosition {
-                balance: bp.bal_data.map(parse_balance_update).transpose()?,
-                positions: bp.pos_data.map(parse_positions_snapshot).transpose()?,
-            })
         }
         "tpsl_update" => {
             let u = sequencer::TpslUpdate::decode(data)?;
@@ -1273,7 +1219,6 @@ pub fn parse_sequencer_to_edge_message(
 #[cfg(test)]
 mod tests {
     use crate::enums::{CancelReason, OrderStatus, OrderType, OrderUpdateType, Side, TimeInForce};
-    use crate::generated::health::v1 as health;
     use crate::generated::sequencer::v1 as sequencer;
     use prost::Message;
 
@@ -1320,7 +1265,6 @@ mod tests {
                 business_error_code: business,
                 system_error_code: system,
             }),
-            rest_error_code: None,
         }
         .encode_to_vec()
     }
@@ -1390,49 +1334,6 @@ mod tests {
             normalize_client_order_id(Some(&max)).unwrap().as_deref(),
             Some(max.as_str())
         );
-    }
-
-    #[test]
-    fn triggered_status_and_child_id_decode() {
-        let reply = sequencer::GetOrderReply {
-            decimal_places: 2,
-            correlation_id: u128::from_be_bytes(TEST_CORR).to_le_bytes().to_vec(),
-            order: Some(sequencer::OrderRow {
-                order_id: 50,
-                symbol_id: 1,
-                order_status: OrderStatus::Triggered.to_proto(),
-                client_order_id: Some("stop-1".into()),
-                triggered_order_id: Some(51),
-                ..Default::default()
-            }),
-        };
-        let row = parse_get_order_reply(&reply.encode_to_vec(), "get_order").expect("row");
-        assert_eq!(row.order_status, OrderStatus::Triggered);
-        assert_eq!(row.triggered_order_id.as_deref(), Some("51"));
-        assert_eq!(row.client_order_id.as_deref(), Some("stop-1"));
-
-        let update = sequencer::OrderUpdateMessage {
-            order_id: 50,
-            account: TEST_ACCOUNT.to_vec(),
-            order_status: OrderStatus::Triggered.to_proto(),
-            triggered_order_id: Some(51),
-            ..Default::default()
-        };
-        let parsed = parse_order_update(&update.encode_to_vec()).expect("update");
-        assert_eq!(parsed.status, OrderStatus::Triggered);
-        assert_eq!(parsed.triggered_order_id.as_deref(), Some("51"));
-
-        let untriggered = sequencer::OrderRow {
-            order_id: 52,
-            ..Default::default()
-        };
-        let reply = sequencer::GetOrderReply {
-            decimal_places: 2,
-            correlation_id: u128::from_be_bytes(TEST_CORR).to_le_bytes().to_vec(),
-            order: Some(untriggered),
-        };
-        let row = parse_get_order_reply(&reply.encode_to_vec(), "get_order").expect("row");
-        assert!(row.triggered_order_id.is_none());
     }
 
     #[test]
@@ -1579,7 +1480,6 @@ mod tests {
             stp_mode: crate::enums::StpMode::CancelAggressor,
             quote_notional: None,
             peg_offset_bps: None,
-            trigger_price: None,
             take_profit_price: None,
             stop_loss_price: None,
             slippage_bps: None,
@@ -1674,7 +1574,6 @@ mod tests {
                 tpsl_status: None,
                 close_reason: None,
                 peg_offset_bps: None,
-                trigger_price: None,
                 avg_fill_price: Some("101".into()),
                 cancel_reason: None,
                 reject_reason_code: None,
@@ -1682,7 +1581,6 @@ mod tests {
                 trading_fee: Some("0.01".into()),
                 terminal_timestamp: None,
                 client_order_id: Some("bot-7".into()),
-                triggered_order_id: None,
             }),
         };
         let row = parse_get_order_reply(&reply.encode_to_vec(), "get_order").expect("row");
@@ -1716,7 +1614,6 @@ mod tests {
                 business_error_code: Some(ORDER_NOT_FOUND),
                 system_error_code: None,
             }),
-            rest_error_code: None,
         };
         assert!(matches!(
             parse_get_order_reply(&ack.encode_to_vec(), "ack"),
@@ -1725,14 +1622,13 @@ mod tests {
     }
 
     #[test]
-    fn test_build_place_order_peg_stop_and_tpsl_fields() {
+    fn test_build_place_order_peg_and_tpsl_fields() {
         let options = PlaceOrderOptions {
             reduce_only: false,
             post_only: false,
             stp_mode: crate::enums::StpMode::Unspecified,
             quote_notional: None,
             peg_offset_bps: Some(12),
-            trigger_price: Some("95.5".into()),
             take_profit_price: Some("110".into()),
             stop_loss_price: Some("90".into()),
             slippage_bps: None,
@@ -1756,7 +1652,6 @@ mod tests {
         .expect("build");
         let place = sequencer::PlaceOrderInput::decode(bytes.as_slice()).expect("decode");
         assert_eq!(place.peg_offset_bps, Some(12));
-        assert_eq!(place.trigger_price.as_deref(), Some("95.5"));
         assert_eq!(place.take_profit_price.as_deref(), Some("110"));
         assert_eq!(place.stop_loss_price.as_deref(), Some("90"));
     }
@@ -1911,23 +1806,6 @@ mod tests {
     }
 
     #[test]
-    fn test_build_modify_order_new_trigger_price() {
-        let bytes = build_modify_order_proto(
-            7,
-            &TEST_ACCOUNT,
-            9,
-            None,
-            None,
-            Some("88.25"),
-            &TEST_CORR,
-            TEST_DECIMALS,
-        )
-        .unwrap();
-        let modify = sequencer::ModifyOrderInput::decode(bytes.as_slice()).expect("decode");
-        assert_eq!(modify.new_trigger_price.as_deref(), Some("88.25"));
-    }
-
-    #[test]
     fn test_build_place_order_rejects_invalid_decimal_strings() {
         let tight = InstrumentDecimals {
             price_decimals: 1,
@@ -1965,7 +1843,6 @@ mod tests {
 
         let bad_opts = PlaceOrderOptions {
             quote_notional: Some("1e3".into()),
-            trigger_price: Some("-1".into()),
             take_profit_price: Some("NaN".into()),
             stop_loss_price: Some("90.123".into()),
             ..Default::default()
@@ -1994,39 +1871,14 @@ mod tests {
             price_decimals: 1,
             quantity_decimals: 2,
         };
-        assert!(build_modify_order_proto(
-            1,
-            &TEST_ACCOUNT,
-            1,
-            Some("100.12"),
-            None,
-            None,
-            &TEST_CORR,
-            d,
-        )
-        .is_err());
-        assert!(build_modify_order_proto(
-            1,
-            &TEST_ACCOUNT,
-            1,
-            None,
-            Some("0.001"),
-            None,
-            &TEST_CORR,
-            d,
-        )
-        .is_err());
-        assert!(build_modify_order_proto(
-            1,
-            &TEST_ACCOUNT,
-            1,
-            None,
-            None,
-            Some("1e2"),
-            &TEST_CORR,
-            d,
-        )
-        .is_err());
+        assert!(
+            build_modify_order_proto(1, &TEST_ACCOUNT, 1, Some("100.12"), None, &TEST_CORR, d,)
+                .is_err()
+        );
+        assert!(
+            build_modify_order_proto(1, &TEST_ACCOUNT, 1, None, Some("0.001"), &TEST_CORR, d,)
+                .is_err()
+        );
         assert!(build_amend_tpsl_proto(
             &TEST_ACCOUNT,
             1,
@@ -2071,7 +1923,6 @@ mod tests {
     #[test]
     fn test_parse_cancel_all_ack() {
         let ack = sequencer::CancelAllAck {
-            node_id: 1,
             sequence: 42,
             correlation_id: vec![9u8; 16],
             error_code: None,
@@ -2111,7 +1962,6 @@ mod tests {
             tpsl_status: Some(1),
             close_reason: Some(2),
             peg_offset_bps: Some(-5),
-            trigger_price: Some("149".into()),
             ..Default::default()
         });
         assert_eq!(row.filled_qty, "0.5");
@@ -2122,7 +1972,6 @@ mod tests {
         assert_eq!(row.tpsl_status, Some(1));
         assert_eq!(row.close_reason, Some(2));
         assert_eq!(row.peg_offset_bps, Some(-5));
-        assert_eq!(row.trigger_price.as_deref(), Some("149"));
     }
 
     #[test]
@@ -2149,7 +1998,6 @@ mod tests {
             tpsl_status: None,
             close_reason: None,
             peg_offset_bps: None,
-            trigger_price: None,
         };
         let snap = sequencer::OpenOrdersSnapshot {
             rows: vec![row],
@@ -2194,7 +2042,6 @@ mod tests {
             9,
             Some("2.25"),
             Some("3.5"),
-            None,
             &TEST_CORR,
             TEST_DECIMALS,
         )
@@ -2366,7 +2213,6 @@ mod tests {
     #[test]
     fn test_parse_mass_quote_ack_roundtrip() {
         let ack = sequencer::MassQuoteAck {
-            node_id: 1,
             sequence: 99,
             correlation_id: u128::from_be_bytes(TEST_CORR).to_le_bytes().to_vec(),
             error_code: None,
@@ -2419,7 +2265,6 @@ mod tests {
     fn raw_mass_quote_ack_preserves_canonical_le_body_correlation() {
         let correlation_id = u128::from_be_bytes(TEST_CORR).to_le_bytes().to_vec();
         let ack = sequencer::MassQuoteAck {
-            node_id: 1,
             sequence: 7,
             correlation_id: correlation_id.clone(),
             error_code: None,
@@ -2446,7 +2291,6 @@ mod tests {
     #[test]
     fn test_parse_batch_cancel_ack_roundtrip() {
         let ack = sequencer::BatchCancelAck {
-            node_id: 1,
             sequence: 5,
             correlation_id: vec![],
             error_code: None,
@@ -2476,7 +2320,6 @@ mod tests {
     #[test]
     fn test_parse_batch_modify_ack_roundtrip() {
         let ack = sequencer::BatchModifyAck {
-            node_id: 1,
             sequence: 7,
             correlation_id: vec![],
             error_code: None,
@@ -2643,7 +2486,6 @@ mod tests {
                 business_error_code: Some(2007),
                 system_error_code: None,
             }),
-            ..Default::default()
         };
         match parse_node_response(&ack.encode_to_vec()).expect("parse") {
             NodeResponseKind::Ack {
@@ -2689,10 +2531,8 @@ mod tests {
             stop_loss: None,
             tpsl_status: None,
             peg_offset_bps: None,
-            trigger_price: None,
             reduce_only: true,
             post_only: false,
-            triggered_order_id: None,
         };
         let bytes = msg.encode_to_vec();
         let u = parse_order_update(&bytes).expect("parse");
@@ -2748,10 +2588,8 @@ mod tests {
             stop_loss: None,
             tpsl_status: None,
             peg_offset_bps: None,
-            trigger_price: None,
             reduce_only: false,
             post_only: true,
-            triggered_order_id: None,
         };
         let bytes = inner.encode_to_vec();
         match parse_sequencer_to_edge_message(&bytes, "order_update").expect("parse") {
@@ -2766,31 +2604,6 @@ mod tests {
                 assert_eq!(u.realized_pnl.as_deref(), Some("12.50"));
             }
             other => panic!("expected OrderUpdate, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn test_parse_sequencer_to_edge_system_health() {
-        let health = health::HealthReport {
-            role: 2,
-            component_id: "sequencer-1".to_string(),
-            state: 4,
-            serving: true,
-            signals: None,
-            cause: String::new(),
-            updated_at_nanos: 1,
-            sequence: 2,
-            schema_version: 1,
-        };
-        let bytes = health.encode_to_vec();
-        match parse_sequencer_to_edge_message(&bytes, "system_health").expect("parse") {
-            EdgeMessage::SystemHealth(h) => {
-                assert_eq!(h.component_id, "sequencer-1");
-                assert_eq!(h.state, 4);
-                assert!(h.serving);
-                assert_eq!(h.updated_at_nanos, 1);
-            }
-            other => panic!("expected SystemHealth, got {:?}", other),
         }
     }
 
@@ -2810,7 +2623,6 @@ mod tests {
             adl_indicator: None,
             position_status: None,
             margin: None,
-            mgn_mode: 0,
             mmr: None,
             mgn_ratio: None,
             margin_ratio_bps: None,
@@ -2861,7 +2673,6 @@ mod tests {
                     leverage: 10,
                 },
             ],
-            margin_mode_settings: vec![],
         };
         match parse_sequencer_to_edge_message(&ls.encode_to_vec(), "leverage_settings")
             .expect("parse")
@@ -2921,20 +2732,18 @@ mod dropped_field_tests {
     use super::*;
 
     #[test]
-    fn order_update_and_position_keep_tpsl_trigger_and_peg() {
+    fn order_update_and_position_keep_tpsl_and_peg() {
         let msg = sequencer::OrderUpdateMessage {
             order_id: 5,
             account: vec![0; 32],
             take_profit: Some("70000".into()),
             stop_loss: Some("60000".into()),
-            trigger_price: Some("65000".into()),
             peg_offset_bps: Some(-15),
             ..Default::default()
         };
         let update = parse_order_update(&msg.encode_to_vec()).unwrap();
         assert_eq!(update.take_profit.as_deref(), Some("70000"));
         assert_eq!(update.stop_loss.as_deref(), Some("60000"));
-        assert_eq!(update.trigger_price.as_deref(), Some("65000"));
         assert_eq!(update.peg_offset_bps, Some(-15));
         assert_eq!(update.status, OrderStatus::Unspecified);
         let row = parse_position_row(sequencer::PositionRow {

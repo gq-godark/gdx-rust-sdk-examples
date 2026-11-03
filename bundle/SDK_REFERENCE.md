@@ -77,16 +77,13 @@ Take each single-consumer receiver before `connect()`:
 - `take_order_receiver()`
 - `take_open_orders_snapshot_receiver()`
 - `take_positions_snapshot_receiver()`
-- `take_system_health_receiver()`
-- `take_balance_receiver()`
 - `take_account_summary_receiver()`
 - `take_leverage_settings_receiver()`
 - `take_funding_rate_receiver()`
 - `take_error_receiver()`
 - `take_reconnect_receiver()`
 
-`BalanceUpdate` is the collateral-balance stream. `AccountSummaryUpdate`
-contains the canonical `account` separately
+`AccountSummaryUpdate` contains the canonical `account` separately
 from its optional `AccountSummary`. A `null` summary means unknown, not zero.
 
 WebSocket commands:
@@ -103,9 +100,9 @@ Prices and sizes on place / modify / mass-quote / batch-modify / TP-SL are
 human **decimal strings only** (`&str` / `String`) — not `f64` / `f32` /
 integers. Invalid strings are rejected before sealing.
 `PlaceOrderOptions` includes `reduce_only`, `post_only`, `stp_mode`,
-`quote_notional` (decimal string), `peg_offset_bps`, `trigger_price`,
+`quote_notional` (decimal string), `peg_offset_bps`,
 `take_profit_price`, `stop_loss_price`, `slippage_bps`, and `client_order_id`.
-`slippage_bps` applies only to `MARKET` and `STOP_MARKET` (`None` uses the
+`slippage_bps` applies only to `MARKET` (`None` uses the
 venue limit). Peg (`peg_offset_bps`) is not post-only.
 
 A bot-generated client order id is sealed inside the encrypted place. The sequencer owns the live mapping. There is no `_register_coid`. Query by that id before retrying an unknown place, then cancel the venue order id. Disconnect does not cancel resting orders.
@@ -156,7 +153,7 @@ Encrypted REST methods:
 | `place_order(...)` | Place; optional client order id is not registered |
 | `cancel_order(...)` | Cancel by server order id |
 | `cancel_order_by_client_id(...)` | Resolve client id, then cancel |
-| `modify_order(...)` | Modify price, quantity, and/or trigger |
+| `modify_order(...)` | Modify price and/or quantity |
 | `update_leverage(...)` | Update per-symbol leverage |
 | `get_open_orders()` | Typed `OpenOrdersSnapshot` |
 | `get_positions()` | Typed `PositionsSnapshot` |
@@ -199,7 +196,7 @@ Do not infer SDK support merely because an edge route exists.
   `realized_pnl` are absent until the venue sends them; a negative
   `trading_fee` is a maker rebate), `OrderStatus`, `OrderUpdateType`,
   `CancelReason`
-- Positions/account: `PositionRow`, `PositionsSnapshot`, `BalanceUpdate`,
+- Positions/account: `PositionRow`, `PositionsSnapshot`,
   `AccountSummaryUpdate`, `AccountSummary`, `LeverageSettings`
 - Batch/MM: `MassQuoteLegInput`, `MassQuoteAck`, `BatchCancelAck`,
   `BatchModifyLegInput`, `BatchModifyAck`, `CountAck`, `TpslAck`

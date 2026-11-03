@@ -92,10 +92,6 @@ async fn main() {
     let mut positions_snapshot_rx = client
         .take_positions_snapshot_receiver()
         .expect("positions snapshot receiver");
-    let mut system_health_rx = client
-        .take_system_health_receiver()
-        .expect("system health receiver");
-    let mut balance_rx = client.take_balance_receiver().expect("balance receiver");
     let mut account_summary_rx = client
         .take_account_summary_receiver()
         .expect("account summary receiver");
@@ -274,7 +270,7 @@ async fn main() {
 
     println!("Modifying order price to {modify_px}...");
     match client
-        .modify_order(&buy_id, SYMBOL, Some(modify_px.as_str()), None, None)
+        .modify_order(&buy_id, SYMBOL, Some(modify_px.as_str()), None)
         .await
     {
         Ok(ack) if ack.success => println!("Modified: order_id={}", ack.order_id),
@@ -434,19 +430,6 @@ async fn main() {
             snap.server_timestamp
         );
     }
-    let mut health_count = 0usize;
-    while let Ok(h) = system_health_rx.try_recv() {
-        health_count += 1;
-        println!(
-            "HEALTH component={}  state={}  serving={}  cause={}",
-            h.component_id, h.state, h.serving, h.cause
-        );
-    }
-    let mut balance_count = 0usize;
-    while let Ok(b) = balance_rx.try_recv() {
-        balance_count += 1;
-        println!("BAL    balance_raw={}", b.balance_raw);
-    }
     let mut margin_count = 0usize;
     while let Ok(a) = account_summary_rx.try_recv() {
         margin_count += 1;
@@ -492,8 +475,7 @@ async fn main() {
     println!("{sep}");
     println!("  Session complete");
     println!(
-        "  Pushes: snapshots={snap_count}  health={health_count}  \
-         balance={balance_count}  margin={margin_count}  \
+        "  Pushes: snapshots={snap_count}  margin={margin_count}  \
          funding={funding_count}  leverage={leverage_count}"
     );
     println!("  Non-fatal errors received: {error_count}");

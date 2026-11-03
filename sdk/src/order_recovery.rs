@@ -95,7 +95,6 @@ mod tests {
             tpsl_status: None,
             close_reason: None,
             peg_offset_bps: None,
-            trigger_price: None,
             avg_fill_price: None,
             cancel_reason: None,
             reject_reason_code: None,
@@ -103,7 +102,6 @@ mod tests {
             trading_fee: None,
             terminal_timestamp: None,
             client_order_id: Some("bot-1".into()),
-            triggered_order_id: None,
         }
     }
 
@@ -231,26 +229,6 @@ mod tests {
         assert!(!outcome_is_unconfirmed(&GodarkError::Authentication(
             "REST code=1410 rejected".into()
         )));
-    }
-
-    #[tokio::test]
-    async fn triggered_row_is_a_placed_order() {
-        let mut triggered = row("42");
-        triggered.order_status = OrderStatus::Triggered;
-        triggered.triggered_order_id = Some("43".into());
-        let ack = recover_unconfirmed_place(
-            Some("bot-1"),
-            GodarkError::Http {
-                status: 408,
-                body: String::new(),
-                retry_after_ms: None,
-            },
-            || async { Ok(triggered) },
-        )
-        .await
-        .expect("triggered parent is placed");
-        assert_eq!(ack.order_id, "42");
-        assert!(ack.success);
     }
 
     #[tokio::test]

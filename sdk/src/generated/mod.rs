@@ -20,12 +20,6 @@ pub mod edge {
     }
 }
 
-pub mod health {
-    pub mod v1 {
-        include!("gdx.health.v1.rs");
-    }
-}
-
 pub mod sequencer {
     pub mod v1 {
         include!("gdx.sequencer.v1.rs");

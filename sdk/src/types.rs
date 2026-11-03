@@ -129,10 +129,9 @@ pub struct PlaceOrderOptions {
     /// Quote-currency notional sizing. Mutually exclusive with base `quantity`.
     pub quote_notional: Option<String>,
     pub peg_offset_bps: Option<i32>,
-    pub trigger_price: Option<String>,
     pub take_profit_price: Option<String>,
     pub stop_loss_price: Option<String>,
-    /// Max walk vs mark for market / stop-market (basis points). `None` → venue max.
+    /// Max walk vs mark for market orders (basis points). `None` → venue max.
     pub slippage_bps: Option<u32>,
     /// Bot client id. Sealed inside `PlaceOrderInput`. The sequencer maps
     /// `(account, client_order_id)` to the venue order while that order is live
@@ -323,30 +322,12 @@ pub struct OrderUpdate {
     /// Realized PnL, exact decimal string. Absent when the fill did not realize PnL.
     #[serde(default)]
     pub realized_pnl: Option<String>,
-    /// Child venue id when a stop parent becomes `TRIGGERED`.
-    #[serde(default)]
-    pub triggered_order_id: Option<String>,
     #[serde(default)]
     pub take_profit: Option<String>,
     #[serde(default)]
     pub stop_loss: Option<String>,
     #[serde(default)]
-    pub trigger_price: Option<String>,
-    #[serde(default)]
     pub peg_offset_bps: Option<i32>,
-}
-
-/// Sequencer trading-collateral snapshot (`BalanceUpdateMessage`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BalanceUpdate {
-    pub account: AccountId,
-    /// Collateral in SPL raw token units (6 dp).
-    pub balance_raw: u64,
-    pub timestamp: u64,
-    /// Human-readable internal USDT collateral.
-    pub balance: String,
-    pub signed_balance_8dp: i64,
-    pub free_collateral_8dp: u64,
 }
 
 /// Why a [`PositionsSnapshot`] was emitted by the sequencer.
@@ -408,18 +389,6 @@ pub struct PositionsSnapshot {
     pub as_of_tx: u64,
 }
 
-/// Unified component health report routed via the trading WS.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SystemHealthUpdate {
-    pub component_id: String,
-    pub state: i32,
-    pub serving: bool,
-    pub cause: String,
-    pub updated_at_nanos: u64,
-    pub sequence: u64,
-    pub schema_version: u32,
-}
-
 /// Funding rate tick for a symbol.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FundingRateUpdate {
@@ -462,7 +431,6 @@ pub struct OrderRow {
     /// Proto `CloseReason` value, when set.
     pub close_reason: Option<i32>,
     pub peg_offset_bps: Option<i32>,
-    pub trigger_price: Option<String>,
     pub avg_fill_price: Option<String>,
     pub cancel_reason: Option<CancelReason>,
     pub reject_reason_code: Option<u32>,
@@ -470,9 +438,6 @@ pub struct OrderRow {
     pub trading_fee: Option<String>,
     pub terminal_timestamp: Option<u64>,
     pub client_order_id: Option<String>,
-    /// Child venue id when this row is a triggered stop parent.
-    #[serde(default)]
-    pub triggered_order_id: Option<String>,
 }
 
 /// One working order from a [`OpenOrdersSnapshot`].
@@ -504,8 +469,6 @@ pub struct OpenOrderRow {
     pub close_reason: Option<i32>,
     #[serde(default)]
     pub peg_offset_bps: Option<i32>,
-    #[serde(default)]
-    pub trigger_price: Option<String>,
 }
 
 /// Reply to encrypted `POST /api/v1/openOrders` (`GetOpenOrders`).
@@ -611,10 +574,8 @@ mod tests {
             avg_fill_price: Some("68043.125".to_string()),
             trading_fee: Some("-0.125".to_string()),
             realized_pnl: Some("12.50".to_string()),
-            triggered_order_id: None,
             take_profit: None,
             stop_loss: None,
-            trigger_price: None,
             peg_offset_bps: None,
         };
         assert_eq!(u.order_id, "o1");
@@ -677,10 +638,8 @@ mod tests {
             avg_fill_price: None,
             trading_fee: None,
             realized_pnl: None,
-            triggered_order_id: None,
             take_profit: None,
             stop_loss: None,
-            trigger_price: None,
             peg_offset_bps: None,
         };
         let _ = ou.clone();

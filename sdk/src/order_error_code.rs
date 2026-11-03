@@ -148,7 +148,7 @@ mod tests {
 
     #[test]
     fn retail_trade_catalog_omits_frozen_mpc_era_codes() {
-        assert_eq!(ORDER_ERROR_CODES.len(), 47);
+        assert_eq!(ORDER_ERROR_CODES.len(), 45);
         for (code, symbolic) in [
             (2038, "REDUCE_ONLY_MODE"),
             (2040, "CLIENT_ID_LIMIT_EXCEEDED"),

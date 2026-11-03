@@ -82,7 +82,7 @@ pub struct HpkeSetupReply {
     #[prost(uint64, tag = "1")]
     pub conn_id: u64,
     /// true when sealed session is ready
-    #[prost(bool, tag = "3")]
+    #[prost(bool, tag = "2")]
     pub established: bool,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -125,9 +125,9 @@ pub struct RestEncryptedEdgeResponse {
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct TradingWsBinaryFrame {
     /// Edge cleartext orders-stream stamps; 0 = absent.
-    #[prost(uint64, tag = "10")]
+    #[prost(uint64, tag = "6")]
     pub subscription_epoch: u64,
-    #[prost(uint64, tag = "11")]
+    #[prost(uint64, tag = "7")]
     pub stream_seq: u64,
     #[prost(oneof = "trading_ws_binary_frame::Body", tags = "1, 2, 3, 4, 5")]
     pub body: ::core::option::Option<trading_ws_binary_frame::Body>,
@@ -176,7 +176,7 @@ pub mod edge_to_sequencer_frame {
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct SequencerToEdgeFrame {
     /// Used by `cleartext_push` only. 0 otherwise.
-    #[prost(uint64, tag = "20")]
+    #[prost(uint64, tag = "18")]
     pub fencing_epoch: u64,
     #[prost(
         oneof = "sequencer_to_edge_frame::Body",

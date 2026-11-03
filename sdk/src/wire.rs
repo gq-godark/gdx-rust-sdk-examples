@@ -51,26 +51,7 @@ pub enum DecodedBinary {
 
 pub fn encrypted_push_to_json(push: &edge::EncryptedEdgeResponse) -> Option<serde_json::Value> {
     let h = push.header.as_ref()?;
-    let message_type = match h.message_type {
-        1 => "order_update",
-        2 => "system_health",
-        3 => "ack",
-        4 => "open_orders_snapshot",
-        5 => "positions_snapshot",
-        6 => "balance_and_position",
-        7 => "account_update",
-        8 => "mass_quote_ack",
-        9 => "batch_cancel_ack",
-        10 => "batch_modify_ack",
-        11 => "tpsl_update",
-        12 => "leverage_settings",
-        13 => "cancel_all_ack",
-        14 => "close_all_ack",
-        15 => "reverse_ack",
-        16 => "tpsl_ack",
-        17 => "get_order",
-        _ => "unknown",
-    };
+    let message_type = crate::enums::response_message_type_name(h.message_type);
     let corr = if h.correlation_id.is_empty() {
         serde_json::Value::Null
     } else {
@@ -160,11 +141,13 @@ mod tests {
     #[test]
     fn encrypted_push_decodes_count_ack_message_types() {
         for (ty, name) in [
-            (13, "cancel_all_ack"),
-            (14, "close_all_ack"),
-            (15, "reverse_ack"),
-            (16, "tpsl_ack"),
-            (17, "get_order"),
+            (5, "account_update"),
+            (11, "cancel_all_ack"),
+            (12, "close_all_ack"),
+            (13, "reverse_ack"),
+            (14, "tpsl_ack"),
+            (15, "get_order"),
+            (99, "unknown"),
         ] {
             let json = push_json_for_message_type(ty);
             assert_eq!(

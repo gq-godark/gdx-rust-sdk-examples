@@ -98,16 +98,13 @@ Take each receiver before `connect()`; each receiver is single-consumer:
 - `take_order_receiver()`
 - `take_open_orders_snapshot_receiver()`
 - `take_positions_snapshot_receiver()`
-- `take_system_health_receiver()`
-- `take_balance_receiver()`
 - `take_account_summary_receiver()`
 - `take_leverage_settings_receiver()`
 - `take_funding_rate_receiver()`
 - `take_error_receiver()`
 - `take_reconnect_receiver()`
 
-`BalanceUpdate` is the collateral-balance stream. `AccountSummaryUpdate`
-contains the canonical `account` separately
+`AccountSummaryUpdate` contains the canonical `account` separately
 from its optional `AccountSummary`. A `null` summary means unknown, not zero. `PositionsSnapshot` is the authoritative positions collection.
 
 ### WebSocket commands
@@ -128,15 +125,15 @@ from its optional `AccountSummary`. A `null` summary means unknown, not zero. `P
 | `batch_cancel(...)` / `batch_modify(...)` | Up to 20 order operations |
 
 Prices and sizes on place / modify / mass-quote / batch-modify / TP-SL /
-`quote_notional` / `min_fill_size` / triggers are human **decimal strings
+`quote_notional` / `min_fill_size` are human **decimal strings
 only** (`&str` / `String`), for example `"0.01"` or `Some("67500.5")`.
 There is no public `f64` / `f32` / integer conversion helper for trading
 inputs; pass venue decimal strings and let `normalize_decimal` validate them.
 `PlaceOrderOptions` also carries `reduce_only`, `post_only`, `stp_mode`,
 `quote_notional` (decimal string, XOR with base quantity), `peg_offset_bps`,
-`trigger_price`, `take_profit_price`, `stop_loss_price`, `slippage_bps`, and
-`client_order_id`. `slippage_bps` is accepted only on `MARKET` and
-`STOP_MARKET` (basis points; `None` delegates to the venue limit). A peg
+`take_profit_price`, `stop_loss_price`, `slippage_bps`, and
+`client_order_id`. `slippage_bps` is accepted only on `MARKET`
+(basis points; `None` delegates to the venue limit). A peg
 (`peg_offset_bps`) is not post-only; `post_only` stays false unless you set it.
 
 A bot-generated `client_order_id` is sealed inside the encrypted place. The sequencer owns the live mapping. There is no `POST /orders/_register_coid`. If the place outcome is unknown, query Get Order by that client id before retrying, then cancel the returned venue order id. Disconnect does not cancel resting orders.
@@ -242,7 +239,7 @@ Do not infer SDK support merely because an edge route exists.
   `trading_fee` is a maker rebate), `OrderStatus`, `OrderUpdateType`,
   `CancelReason`
 - Positions/account: `PositionRow`, `PositionsSnapshot`,
-  `PositionsSnapshotSource`, `BalanceUpdate`, `AccountSummaryUpdate`,
+  `PositionsSnapshotSource`, `AccountSummaryUpdate`,
   `AccountSummary`,
   `LeverageSettings`
 - Batch/MM: `MassQuoteLegInput`, `MassQuoteAck`, `BatchCancelAck`,

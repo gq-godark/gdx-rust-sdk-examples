@@ -619,7 +619,6 @@ impl GodarkRestClient {
         symbol: &str,
         new_price: Option<&str>,
         new_quantity: Option<&str>,
-        new_trigger_price: Option<&str>,
     ) -> Result<OrderAck, GodarkError> {
         let symbol_id = self.resolve_symbol(symbol)?;
         let uuid = self.current_account()?;
@@ -633,7 +632,6 @@ impl GodarkRestClient {
             symbol_id,
             new_price,
             new_quantity,
-            new_trigger_price,
             &corr_id,
             self.resolve_decimals(symbol_id)?,
         )?;
@@ -1158,10 +1156,7 @@ pub(crate) fn parse_order_ack(v: &Value) -> Result<OrderAck, GodarkError> {
 fn is_terminal_status(status: OrderStatus) -> bool {
     matches!(
         status,
-        OrderStatus::Filled
-            | OrderStatus::Cancelled
-            | OrderStatus::Rejected
-            | OrderStatus::Triggered
+        OrderStatus::Filled | OrderStatus::Cancelled | OrderStatus::Rejected
     )
 }
 

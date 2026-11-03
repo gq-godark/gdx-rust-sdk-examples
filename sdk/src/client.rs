@@ -22,9 +22,9 @@ use crate::proto_bridge::{self, EdgeMessage};
 use crate::session::CryptoSession;
 use crate::transport::{EdgeTransport, TransportEvent};
 use crate::types::{
-    AccountId, AccountSummary, AccountSummaryUpdate, BalanceUpdate, Confirmation,
-    FundingRateUpdate, LeverageSettings, OpenOrdersSnapshot, OrderAck, OrderRow, OrderUpdate,
-    PositionsSnapshot, ReconnectEvent, SystemHealthUpdate, TpslUpdate,
+    AccountId, AccountSummary, AccountSummaryUpdate, Confirmation, FundingRateUpdate,
+    LeverageSettings, OpenOrdersSnapshot, OrderAck, OrderRow, OrderUpdate, PositionsSnapshot,
+    ReconnectEvent, TpslUpdate,
 };
 use crate::wire;
 use prost::Message;
@@ -87,10 +87,6 @@ pub struct GodarkClient {
     positions_snapshot_rx: Option<mpsc::Receiver<PositionsSnapshot>>,
     open_orders_snapshot_tx: mpsc::Sender<OpenOrdersSnapshot>,
     open_orders_snapshot_rx: Option<mpsc::Receiver<OpenOrdersSnapshot>>,
-    system_health_tx: mpsc::Sender<SystemHealthUpdate>,
-    system_health_rx: Option<mpsc::Receiver<SystemHealthUpdate>>,
-    balance_tx: mpsc::Sender<BalanceUpdate>,
-    balance_rx: Option<mpsc::Receiver<BalanceUpdate>>,
     funding_rate_tx: mpsc::Sender<FundingRateUpdate>,
     funding_rate_rx: Option<mpsc::Receiver<FundingRateUpdate>>,
     account_summary_tx: mpsc::Sender<AccountSummaryUpdate>,
@@ -127,8 +123,6 @@ impl GodarkClient {
         let (order_tx, order_rx) = mpsc::channel(256);
         let (positions_snapshot_tx, positions_snapshot_rx) = mpsc::channel(64);
         let (open_orders_snapshot_tx, open_orders_snapshot_rx) = mpsc::channel(64);
-        let (system_health_tx, system_health_rx) = mpsc::channel(64);
-        let (balance_tx, balance_rx) = mpsc::channel(64);
         let (funding_rate_tx, funding_rate_rx) = mpsc::channel(64);
         let (account_summary_tx, account_summary_rx) = mpsc::channel(64);
         let (leverage_settings_tx, leverage_settings_rx) = mpsc::channel(64);
@@ -150,10 +144,6 @@ impl GodarkClient {
             positions_snapshot_rx: Some(positions_snapshot_rx),
             open_orders_snapshot_tx,
             open_orders_snapshot_rx: Some(open_orders_snapshot_rx),
-            system_health_tx,
-            system_health_rx: Some(system_health_rx),
-            balance_tx,
-            balance_rx: Some(balance_rx),
             funding_rate_tx,
             funding_rate_rx: Some(funding_rate_rx),
             account_summary_tx,
@@ -206,16 +196,6 @@ impl GodarkClient {
         &mut self,
     ) -> Option<mpsc::Receiver<OpenOrdersSnapshot>> {
         self.open_orders_snapshot_rx.take()
-    }
-
-    /// Receive sequencer / MPC node health pulses.
-    pub fn take_system_health_receiver(&mut self) -> Option<mpsc::Receiver<SystemHealthUpdate>> {
-        self.system_health_rx.take()
-    }
-
-    /// Receive sequencer trading-collateral updates.
-    pub fn take_balance_receiver(&mut self) -> Option<mpsc::Receiver<BalanceUpdate>> {
-        self.balance_rx.take()
     }
 
     /// Receive per-symbol funding rate ticks.
@@ -599,10 +579,7 @@ impl GodarkClient {
         let row = self.get_order_by_client_id(client_order_id).await?;
         if matches!(
             row.order_status,
-            OrderStatus::Filled
-                | OrderStatus::Cancelled
-                | OrderStatus::Rejected
-                | OrderStatus::Triggered
+            OrderStatus::Filled | OrderStatus::Cancelled | OrderStatus::Rejected
         ) {
             return Err(GodarkError::InvalidInput(
                 "cannot cancel a terminal order".into(),
@@ -650,7 +627,6 @@ impl GodarkClient {
         symbol: &str,
         new_price: Option<&str>,
         new_quantity: Option<&str>,
-        new_trigger_price: Option<&str>,
     ) -> Result<OrderAck, GodarkError> {
         self.ensure_ready()?;
         let symbol_id = self.resolve_symbol(symbol)?;
@@ -667,7 +643,6 @@ impl GodarkClient {
             symbol_id,
             new_price,
             new_quantity,
-            new_trigger_price,
             &corr_id,
             self.resolve_decimals(symbol_id)?,
         )?;
@@ -1444,8 +1419,6 @@ impl GodarkClient {
         let order_tx = self.order_tx.clone();
         let positions_snapshot_tx = self.positions_snapshot_tx.clone();
         let open_orders_snapshot_tx = self.open_orders_snapshot_tx.clone();
-        let system_health_tx = self.system_health_tx.clone();
-        let balance_tx = self.balance_tx.clone();
         let funding_rate_tx = self.funding_rate_tx.clone();
         let account_summary_tx = self.account_summary_tx.clone();
         let leverage_settings_tx = self.leverage_settings_tx.clone();
@@ -1465,22 +1438,13 @@ impl GodarkClient {
         self.event_handle = Some(tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
                 match event {
-                    TransportEvent::SystemHealth(val) => {
-                        if let Some(health) = parse_cleartext_system_health(&val) {
-                            deliver(&system_health_tx, health, "system_health");
-                        }
-                    }
                     TransportEvent::AccountUpdate(val) => {
                         let acct = account
                             .lock()
                             .ok()
                             .and_then(|guard| *guard)
                             .unwrap_or_default();
-                        if let Some((balance, margin)) = parse_cleartext_account_update(&val, acct)
-                        {
-                            if let Some(balance) = balance {
-                                deliver(&balance_tx, balance, "balance");
-                            }
+                        if let Some(margin) = parse_cleartext_account_update(&val, acct) {
                             deliver(&account_summary_tx, margin, "account_summary");
                         }
                     }
@@ -1560,9 +1524,6 @@ impl GodarkClient {
                                                 "open_orders_snapshot",
                                             );
                                         }
-                                        DecodedPush::SystemHealth(health) => {
-                                            deliver(&system_health_tx, health, "system_health");
-                                        }
                                         DecodedPush::AccountSummary(a) => {
                                             deliver(&account_summary_tx, a, "account_summary");
                                         }
@@ -1575,18 +1536,6 @@ impl GodarkClient {
                                                 settings,
                                                 "leverage_settings",
                                             );
-                                        }
-                                        DecodedPush::BalanceAndPosition { balance, positions } => {
-                                            if let Some(b) = balance {
-                                                deliver(&balance_tx, b, "balance");
-                                            }
-                                            if let Some(snap) = positions {
-                                                deliver(
-                                                    &positions_snapshot_tx,
-                                                    snap,
-                                                    "positions_snapshot",
-                                                );
-                                            }
                                         }
                                         DecodedPush::Ignored => {}
                                     }
@@ -2147,12 +2096,7 @@ enum DecodedPush {
     Order(OrderUpdate),
     PositionsSnapshot(PositionsSnapshot),
     OpenOrdersSnapshot(OpenOrdersSnapshot),
-    SystemHealth(SystemHealthUpdate),
     AccountSummary(AccountSummaryUpdate),
-    BalanceAndPosition {
-        balance: Option<BalanceUpdate>,
-        positions: Option<PositionsSnapshot>,
-    },
     LeverageSettings(LeverageSettings),
     TpslUpdate(TpslUpdate),
     Ignored,
@@ -2230,11 +2174,7 @@ fn decode_decrypted_push(message_type: &str, plaintext: &[u8]) -> Result<Decoded
     match proto_bridge::parse_sequencer_to_edge_message(plaintext, message_type)? {
         EdgeMessage::OrderUpdate(update) => Ok(DecodedPush::Order(update)),
         EdgeMessage::PositionsSnapshot(snap) => Ok(DecodedPush::PositionsSnapshot(snap)),
-        EdgeMessage::SystemHealth(h) => Ok(DecodedPush::SystemHealth(h)),
         EdgeMessage::AccountSummaryUpdate(a) => Ok(DecodedPush::AccountSummary(a)),
-        EdgeMessage::BalanceAndPosition { balance, positions } => {
-            Ok(DecodedPush::BalanceAndPosition { balance, positions })
-        }
         EdgeMessage::LeverageSettings(settings) => Ok(DecodedPush::LeverageSettings(settings)),
         EdgeMessage::TpslUpdate(update) => Ok(DecodedPush::TpslUpdate(update)),
         EdgeMessage::Unknown => Ok(DecodedPush::Ignored),
@@ -2341,10 +2281,7 @@ fn is_terminal_place_update(update: &OrderUpdate) -> bool {
             | OrderUpdateType::Cancelled
     ) || matches!(
         update.status,
-        OrderStatus::Rejected
-            | OrderStatus::Filled
-            | OrderStatus::Cancelled
-            | OrderStatus::Triggered
+        OrderStatus::Rejected | OrderStatus::Filled | OrderStatus::Cancelled
     )
 }
 
@@ -2415,36 +2352,15 @@ pub(crate) fn order_not_found_as_absent(err: GodarkError) -> GodarkError {
     }
 }
 
-fn parse_cleartext_system_health(msg: &Value) -> Option<SystemHealthUpdate> {
-    let kind = msg.get("type").and_then(Value::as_str)?;
-    if kind != "system_health" {
-        return None;
-    }
-    Some(SystemHealthUpdate {
-        component_id: json_str(msg, "component_id").unwrap_or(kind).to_string(),
-        state: msg.get("state").and_then(Value::as_i64).unwrap_or(0) as i32,
-        serving: msg.get("serving").and_then(Value::as_bool).unwrap_or(true),
-        cause: json_str(msg, "cause").unwrap_or("").to_string(),
-        updated_at_nanos: json_u64(msg, "updated_at_nanos")
-            .or_else(|| json_u64(msg, "timestamp"))
-            .unwrap_or(0),
-        sequence: json_u64(msg, "sequence").unwrap_or(0),
-        schema_version: json_u64(msg, "schema_version").unwrap_or(0) as u32,
-    })
-}
-
 fn json_str<'a>(msg: &'a Value, key: &str) -> Option<&'a str> {
     msg.get(key)
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
 }
 
-/// Map the public plaintext `account_update` onto the balance and margin receivers.
-/// A `null` summary is unknown, so it yields no balance update.
-fn parse_cleartext_account_update(
-    msg: &Value,
-    account: AccountId,
-) -> Option<(Option<BalanceUpdate>, AccountSummaryUpdate)> {
+/// Map the public plaintext `account_update` onto the account summary receiver.
+/// A `null` summary is unknown.
+fn parse_cleartext_account_update(msg: &Value, account: AccountId) -> Option<AccountSummaryUpdate> {
     if msg.get("type").and_then(Value::as_str) != Some("account_update") {
         return None;
     }
@@ -2469,23 +2385,12 @@ fn parse_cleartext_account_update(
             realized_pnl: json_str(v, "realized_pnl").unwrap_or("0").to_string(),
         })
     });
-    let balance = summary.as_ref().map(|s| BalanceUpdate {
+    Some(AccountSummaryUpdate {
         account,
-        balance_raw: 0,
-        timestamp,
-        balance: s.cash_balance.clone(),
-        signed_balance_8dp: 0,
-        free_collateral_8dp: 0,
-    });
-    Some((
-        balance,
-        AccountSummaryUpdate {
-            account,
-            server_timestamp: timestamp,
-            summary,
-            as_of_tx: json_u64(msg, "as_of_tx").unwrap_or_default(),
-        },
-    ))
+        server_timestamp: timestamp,
+        summary,
+        as_of_tx: json_u64(msg, "as_of_tx").unwrap_or_default(),
+    })
 }
 
 /// Parse the base58 account from an authenticated login result.
@@ -2613,10 +2518,8 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
             avg_fill_price: None,
             trading_fee: None,
             realized_pnl: None,
-            triggered_order_id: None,
             take_profit: None,
             stop_loss: None,
-            trigger_price: None,
             peg_offset_bps: None,
         };
         observe_place_order_update(&client.place_outcomes, &update);
@@ -2661,10 +2564,8 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
                 avg_fill_price: None,
                 trading_fee: None,
                 realized_pnl: None,
-                triggered_order_id: None,
                 take_profit: None,
                 stop_loss: None,
-                trigger_price: None,
                 peg_offset_bps: None,
             });
         }
@@ -2748,10 +2649,8 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
             avg_fill_price: None,
             trading_fee: None,
             realized_pnl: None,
-            triggered_order_id: None,
             take_profit: None,
             stop_loss: None,
-            trigger_price: None,
             peg_offset_bps: None,
         };
         assert!(!is_terminal_place_update(&base));
@@ -2894,7 +2793,6 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
             tpsl_status: None,
             close_reason: None,
             peg_offset_bps: None,
-            trigger_price: None,
         };
         let snap = sequencer::OpenOrdersSnapshot {
             rows: vec![row],
@@ -2958,7 +2856,7 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
     async fn test_modify_order_when_disconnected() {
         let client = GodarkClient::new(test_config());
         let err = client
-            .modify_order("12345", "BTC-USDC-PERP", Some("100"), None, None)
+            .modify_order("12345", "BTC-USDC-PERP", Some("100"), None)
             .await
             .unwrap_err();
         assert!(matches!(err, GodarkError::Connection(_)));
@@ -2967,7 +2865,6 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
     #[tokio::test]
     async fn test_start_event_loop_routes_account_update() {
         let mut client = GodarkClient::new(test_config());
-        let mut bal_rx = client.take_balance_receiver().expect("balance");
         let mut mar_rx = client.take_account_summary_receiver().expect("margin");
         let (event_tx, event_rx) = mpsc::channel(8);
         client.start_event_loop(event_rx);
@@ -2991,16 +2888,10 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
             })))
             .await
             .expect("send");
-        let bal = tokio::time::timeout(Duration::from_millis(200), bal_rx.recv())
-            .await
-            .expect("balance timeout")
-            .expect("balance");
         let mar = tokio::time::timeout(Duration::from_millis(200), mar_rx.recv())
             .await
             .expect("margin timeout")
             .expect("margin");
-        assert_eq!(bal.balance, "10.5");
-        assert_eq!(bal.timestamp, 42);
         let summary = mar.summary.expect("summary");
         assert_eq!(summary.available, "7");
         assert_eq!(summary.order_margin, "1");
@@ -3024,34 +2915,6 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
             .expect("margin");
         assert!(unknown.summary.is_none(), "null summary is unknown");
         assert_eq!(unknown.server_timestamp, 43);
-        assert!(
-            bal_rx.try_recv().is_err(),
-            "a null summary must not publish a zero balance"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_start_event_loop_routes_system_health() {
-        let mut client = GodarkClient::new(test_config());
-        let mut rx = client.take_system_health_receiver().expect("health");
-        let (event_tx, event_rx) = mpsc::channel(4);
-        client.start_event_loop(event_rx);
-        event_tx
-            .send(TransportEvent::SystemHealth(json!({
-                "type": "system_health",
-                "component_id": "sequencer",
-                "serving": true,
-                "timestamp": "77"
-            })))
-            .await
-            .expect("send");
-        let health = tokio::time::timeout(Duration::from_millis(200), rx.recv())
-            .await
-            .expect("timeout")
-            .expect("health");
-        assert_eq!(health.component_id, "sequencer");
-        assert!(health.serving);
-        assert_eq!(health.updated_at_nanos, 77);
     }
 
     #[tokio::test]
@@ -3076,17 +2939,16 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
         client.connected.store(true, Ordering::SeqCst);
         let (event_tx, event_rx) = mpsc::channel(512);
         client.start_event_loop(event_rx);
-        // Nobody reads the health stream; its buffer holds 64.
+        // Nobody reads the account summary stream; its buffer holds 64.
         for i in 0..200 {
             event_tx
-                .send(TransportEvent::SystemHealth(json!({
-                    "type": "system_health",
-                    "component_id": "sequencer",
-                    "serving": true,
+                .send(TransportEvent::AccountUpdate(json!({
+                    "type": "account_update",
+                    "summary": null,
                     "timestamp": i.to_string()
                 })))
                 .await
-                .expect("send health");
+                .expect("send account update");
         }
         event_tx
             .send(TransportEvent::Disconnected)

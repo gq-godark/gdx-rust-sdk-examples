@@ -109,7 +109,7 @@ Environment names only (values stay in `.env`): `GODARK_API_KEY_ID`,
    `open_orders_snapshot` is delivered to that caller.
 4. **Place with strings.** Prices and sizes are `&str` / `String`
    (`"0.001"`, a post-only limit at least 500 away from the live mark).
-   `slippage_bps` applies only to `MARKET` and `STOP_MARKET`. A peg
+   `slippage_bps` applies only to `MARKET`. A peg
    (`peg_offset_bps`) is not post-only unless you set `post_only: true`.
 5. **Client order id.** Set `PlaceOrderOptions.client_order_id` on the encrypted place. The sequencer owns the live mapping. There is no `_register_coid`. If the place outcome is unknown, query by that id before retrying, then cancel the venue order id.
 6. **Read a position.** `get_positions()` (REST) or the `positions` channel

@@ -83,7 +83,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             live_mark::SYMBOL,
             Some(modify_price.as_str()),
             None,
-            None,
         )
         .await?;
     if !modify.success {

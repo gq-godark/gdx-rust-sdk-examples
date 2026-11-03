@@ -117,9 +117,6 @@ let config = GodarkClient::builder()
 HPKE pins are **not** baked into the crate. Set `.hpke_static_public_key_hex(...)`
 or `GDX_HPKE_STATIC_PUBLIC_KEY`.
 
-Balances come from the encrypted `balance_and_position` push (`bal_data`
-feeds `take_balance_receiver()`, `pos_data` the positions stream).
-
 ## Account summary
 
 `take_account_summary_receiver()` and REST `get_account()` yield
@@ -134,11 +131,11 @@ totals are not known yet: `summary` is `None` and no balance update is sent.
 applied when the values were computed.
 
 Prices and sizes on place / modify / mass-quote / batch-modify / TP-SL /
-`quote_notional` / `min_fill_size` / triggers are **decimal strings only**
+`quote_notional` / `min_fill_size` are **decimal strings only**
 (for example `"0.01"`, `Some("67500.5")`). There is no public `f64` / `f32` /
 integer price or size input; invalid strings are rejected by
 `normalize_decimal`. `place_order_with_options` also accepts
-`PlaceOrderOptions::slippage_bps` for market and stop-market orders (max walk
+`PlaceOrderOptions::slippage_bps` for market orders (max walk
 from mark in basis points; `None` → venue limit).
 
 ## REST
@@ -212,12 +209,9 @@ sealed inside `PlaceOrderInput`.
 - After an admission reject the id is free again. Until it is reused, Get
   Order by that id returns a row with order id `0`, status `REJECTED`, and
   `reject_reason_code`. Order id `0` on any other status is a malformed reply.
-- A fired stop parent is `OrderStatus::Triggered`, terminal, and counts as a
-  placed order. `triggered_order_id` is the child venue id (the child has no
-  client id). The stream for a fired stop is `NEW`, then `TRIGGERED`.
 - `cancel_order_by_client_id` loads the row with Get Order, cancels on the
   row's symbol, and refuses a
-  `Filled`, `Cancelled`, `Rejected`, or `Triggered` row with
+  `Filled`, `Cancelled`, or `Rejected` row with
   `GodarkError::InvalidInput`.
 - `get_order` / `get_order_by_client_id` return `OrderRow`, including
   `avg_fill_price`, `trading_fee`, and `realized_pnl`. A reply with a non-zero
@@ -237,7 +231,7 @@ is unknown. It is not `GodarkError::PlaceAbsent`.
 
 | Place had a client id? | Get Order by client id | Result |
 |---|---|---|
-| yes | row found (any live or terminal status, incl. `Triggered`) | `Ok(OrderAck)` for that order |
+| yes | row found (any live or terminal status) | `Ok(OrderAck)` for that order |
 | yes | `REJECTED` row (order id `0`) | `GodarkError::Order` with the catalog name, for example `PRICE_DEVIATION_TOO_LARGE` |
 | yes | `ORDER_NOT_FOUND` | `GodarkError::PlaceAbsent` — safe to place again with the same id |
 | yes | `SYSTEM_UNAVAILABLE` on the place reply | one Get Order, then the row or `GodarkError::PlaceAbsent` |
