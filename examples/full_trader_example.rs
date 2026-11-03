@@ -434,7 +434,7 @@ async fn main() {
     while let Ok(a) = account_summary_rx.try_recv() {
         margin_count += 1;
         println!(
-            "SUMMARY account={}  ts={}  as_of_tx={}  {}",
+            "SUMMARY account={}  ts={}  as_of_tx={:?}  {}",
             a.account,
             a.server_timestamp,
             a.as_of_tx,

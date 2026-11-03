@@ -495,38 +495,26 @@ mod tests {
     }
 
     #[test]
-    fn test_request_type_to_proto() {
-        assert_eq!(request_type_to_proto("place"), 1);
-        assert_eq!(request_type_to_proto("cancel"), 2);
-        assert_eq!(request_type_to_proto("modify"), 3);
-        assert_eq!(request_type_to_proto("get_open_orders"), 5);
-        assert_eq!(request_type_to_proto("update_leverage"), 6);
-        assert_eq!(request_type_to_proto("get_positions"), 13);
-        assert_eq!(request_type_to_proto("get_account"), 14);
-        assert_eq!(request_type_to_proto("get_order"), 18);
-        assert_eq!(request_type_to_proto("set_referrer"), 19);
-        assert_eq!(request_type_to_proto("update_margin_mode"), 0);
-        assert_eq!(request_type_to_proto("unknown"), 0);
+    fn test_request_type_names_round_trip_the_generated_enum() {
+        for (name, ty) in REQUEST_TYPES {
+            assert_eq!(request_type_to_proto(name), *ty as i32, "{name}");
+        }
+        assert_eq!(
+            request_type_to_proto("PLACE"),
+            pb::RequestType::Unspecified as i32
+        );
     }
 
     #[test]
-    fn test_response_message_type_to_proto() {
-        // Names must match the wire-side enum
-        // (`gdx-core/crates/gdx-wire/src/convert/common.rs`). A regression
-        // here causes `aead::Error` decrypts on the affected push type
-        // because the SDK's reconstructed AAD diverges from the sequencer's.
-        assert_eq!(response_message_type_to_proto("order_update"), 1);
-        assert_eq!(response_message_type_to_proto("ack"), 2);
-        assert_eq!(response_message_type_to_proto("open_orders_snapshot"), 3);
-        assert_eq!(response_message_type_to_proto("positions_snapshot"), 4);
-        assert_eq!(response_message_type_to_proto("account_update"), 5);
-        assert_eq!(response_message_type_to_proto("cancel_all_ack"), 11);
-        assert_eq!(response_message_type_to_proto("close_all_ack"), 12);
-        assert_eq!(response_message_type_to_proto("reverse_ack"), 13);
-        assert_eq!(response_message_type_to_proto("tpsl_ack"), 14);
-        assert_eq!(response_message_type_to_proto("get_order"), 15);
-        assert_eq!(response_message_type_to_proto("system_health"), 0);
-        assert_eq!(response_message_type_to_proto("unknown"), 0);
+    fn test_response_message_type_names_round_trip_the_generated_enum() {
+        for (name, ty) in RESPONSE_MESSAGE_TYPES {
+            assert_eq!(response_message_type_to_proto(name), *ty as i32, "{name}");
+            assert_eq!(response_message_type_name(*ty as i32), *name);
+        }
+        assert_eq!(
+            response_message_type_to_proto("MassQuoteAck"),
+            pb::ResponseMessageType::Unspecified as i32
+        );
     }
 
     #[test]

@@ -504,6 +504,8 @@ pub struct AccountSummary {
     pub pending_withdrawals: String,
     /// Lifetime realized PnL against average entry (signed).
     pub realized_pnl: String,
+    /// Referral commission earned and not yet paid.
+    pub referral_unclaimed_rewards: String,
 }
 
 /// Account summary push (`account_update`, proto `AccountSummaryUpdate`).
@@ -515,8 +517,9 @@ pub struct AccountSummaryUpdate {
     pub server_timestamp: u64,
     /// `None` means unknown (plaintext `"summary": null`), not zero.
     pub summary: Option<AccountSummary>,
-    /// L2 transactions applied when the summary was computed.
-    pub as_of_tx: u64,
+    /// L2 transactions applied when the summary was computed. `None` on the
+    /// plaintext `account_update`, which does not carry it.
+    pub as_of_tx: Option<u64>,
 }
 
 #[cfg(test)]

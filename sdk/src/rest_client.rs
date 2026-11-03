@@ -149,12 +149,7 @@ pub(crate) fn resolve_rest_hpke_pin(explicit: Option<String>, env: Environment) 
 }
 
 fn json_u128(value: &Value, key: &str) -> Option<u128> {
-    value.get(key).and_then(|field| {
-        field
-            .as_u64()
-            .map(u128::from)
-            .or_else(|| field.as_str().and_then(|raw| raw.parse().ok()))
-    })
+    crate::wire::parse_correlation_text(value.get(key)?)
 }
 
 fn json_u64(value: &Value, key: &str) -> Option<u64> {
@@ -755,7 +750,7 @@ impl GodarkRestClient {
             )
             .await?
         {
-            proto_bridge::NodeResponseKind::AccountSummaryUpdate(s) => Ok(s),
+            proto_bridge::NodeResponseKind::AccountSummaryUpdate(s) => Ok(*s),
             other => Err(snapshot_rpc_error(other, "account_update")),
         }
     }
@@ -919,12 +914,7 @@ impl GodarkRestClient {
         call: EncryptedCall<'_>,
     ) -> Result<OrderAck, GodarkError> {
         let (sealed, raw) = self.send_encrypted(call).await?;
-        if raw
-            .get("encrypted")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-            || raw.get("encrypted_body").is_some()
-        {
+        if raw.get("encrypted").and_then(|v| v.as_bool()) == Some(true) {
             return self.decrypt_rest_ack(&sealed, &raw);
         }
         parse_order_ack(&raw)
@@ -1042,26 +1032,36 @@ impl GodarkRestClient {
         sealed: &hpke::SealedSession,
         raw: &Value,
     ) -> Result<proto_bridge::NodeResponseKind, GodarkError> {
+        let missing = |key: &str| GodarkError::Encryption(format!("REST reply missing {key}"));
         let ct_b64 = raw
             .get("encrypted_body")
             .and_then(|v| v.as_str())
-            .unwrap_or("");
+            .ok_or_else(|| missing("encrypted_body"))?;
         let ct = BASE64
             .decode(ct_b64)
             .map_err(|e| GodarkError::Encryption(format!("invalid encrypted_body b64: {e}")))?;
-        let nonce = raw.get("nonce").and_then(|v| v.as_u64()).unwrap_or(0);
+        let nonce = raw
+            .get("nonce")
+            .and_then(|v| v.as_u64())
+            .ok_or_else(|| missing("nonce"))?;
         let message_type = raw
             .get("message_type")
             .and_then(|v| v.as_str())
-            .unwrap_or("ack");
+            .ok_or_else(|| missing("message_type"))?;
+        let message_type_id = crate::enums::response_message_type_to_proto(message_type);
+        if message_type_id == 0 {
+            return Err(GodarkError::Encryption(format!(
+                "REST reply has unknown message_type {message_type:?}"
+            )));
+        }
         let fencing_epoch = raw
             .get("fencing_epoch")
             .and_then(|v| v.as_u64())
-            .unwrap_or(0);
+            .ok_or_else(|| missing("fencing_epoch"))?;
         let uuid = self.current_account()?;
         let aad = proto_bridge::build_response_header_aad(
             uuid.as_bytes(),
-            message_type,
+            message_type_id,
             ct.len() as u32,
             nonce,
             fencing_epoch,
@@ -1125,7 +1125,7 @@ fn snapshot_rpc_error(kind: proto_bridge::NodeResponseKind, expected: &str) -> G
             ..
         } => make_order_error_from_code(error_code, reject_text.as_deref()),
         other => GodarkError::Order {
-            message: format!("expected {expected}, got {other:?}"),
+            message: format!("expected {expected}, got {}", other.kind_name()),
             error_code: None,
             user_message: None,
         },

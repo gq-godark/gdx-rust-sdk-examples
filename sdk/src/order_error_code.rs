@@ -148,12 +148,22 @@ mod tests {
 
     #[test]
     fn retail_trade_catalog_omits_frozen_mpc_era_codes() {
-        assert_eq!(ORDER_ERROR_CODES.len(), 45);
+        for entry in ORDER_ERROR_CODES.iter() {
+            let proto = OrderErrorCode::try_from(i32::from(entry.code)).expect("in proto");
+            assert_eq!(
+                proto.as_str_name().strip_prefix("ORDER_ERROR_CODE_"),
+                Some(entry.symbolic)
+            );
+        }
         for (code, symbolic) in [
-            (2038, "REDUCE_ONLY_MODE"),
-            (2040, "CLIENT_ID_LIMIT_EXCEEDED"),
-            (3016, "ACCOUNT_BACKLOG_FULL"),
+            (OrderErrorCode::ReduceOnlyMode, "REDUCE_ONLY_MODE"),
+            (
+                OrderErrorCode::ClientIdLimitExceeded,
+                "CLIENT_ID_LIMIT_EXCEEDED",
+            ),
+            (OrderErrorCode::AccountBacklogFull, "ACCOUNT_BACKLOG_FULL"),
         ] {
+            let code = code as u16;
             assert_eq!(find(code).map(|e| e.symbolic), Some(symbolic));
             match make_order_error_from_json(None, Some(code.to_string())) {
                 GodarkError::Order { error_code, .. } => {

@@ -616,7 +616,7 @@ impl GodarkClient {
             .and_then(|v| v.as_str())
             .unwrap_or("get_order");
         let body = self
-            .decrypt_command_plaintext(&response, "get_order")
+            .decrypt_command_plaintext(&response)
             .map_err(order_not_found_as_absent)?;
         proto_bridge::parse_get_order_reply(&body, message_type)
     }
@@ -1139,44 +1139,7 @@ impl GodarkClient {
                 .decode(b64)
                 .map_err(|e| GodarkError::Encryption(format!("cached ack plaintext: {e}")))?
         } else {
-            let ct_b64 = msg
-                .get("encrypted_body")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let ct = BASE64
-                .decode(ct_b64)
-                .map_err(|e| GodarkError::Encryption(format!("base64 decode: {e}")))?;
-            let nonce = msg.get("nonce").and_then(|v| v.as_u64()).unwrap_or(0);
-            let account_bytes = self.current_account_bytes();
-            let message_type = msg
-                .get("message_type")
-                .and_then(|v| v.as_str())
-                .unwrap_or("ack");
-            let fencing_epoch = msg
-                .get("fencing_epoch")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0);
-
-            let aad = proto_bridge::build_response_header_aad(
-                &account_bytes,
-                message_type,
-                ct.len() as u32,
-                nonce,
-                fencing_epoch,
-                &response_correlation_id_bytes(msg),
-                json_u64(msg, "session_seq").unwrap_or_default(),
-                self.session
-                    .lock()
-                    .map_err(|_| GodarkError::Session("Session mutex poisoned".into()))?
-                    .conn_id()
-                    .unwrap_or_default(),
-            );
-
-            self.session
-                .lock()
-                .map_err(|_| GodarkError::Session("Session mutex poisoned".into()))?
-                .decrypt_push(nonce, &aad, &ct)
-                .map_err(|e| GodarkError::Encryption(format!("Failed to decrypt ack: {e}")))?
+            decrypt_push_plaintext(&self.session, &self.account, msg)?
         };
 
         let ack_result = proto_bridge::parse_node_response(&plaintext)?;
@@ -1213,11 +1176,7 @@ impl GodarkClient {
 
     /// Decrypts an `encrypted_push` command response and returns the plaintext
     /// `NodeResponse` bytes. Used by the mass-quote / batch ack pipelines.
-    fn decrypt_command_plaintext(
-        &self,
-        msg: &Value,
-        default_message_type: &str,
-    ) -> Result<Vec<u8>, GodarkError> {
+    fn decrypt_command_plaintext(&self, msg: &Value) -> Result<Vec<u8>, GodarkError> {
         let msg_type = msg.get("type").and_then(|v| v.as_str()).unwrap_or("");
         if msg_type == "error" {
             let message = msg
@@ -1244,52 +1203,14 @@ impl GodarkClient {
                 .decode(b64)
                 .map_err(|e| GodarkError::Encryption(format!("cached ack plaintext: {e}")));
         }
-
-        let ct_b64 = msg
-            .get("encrypted_body")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let ct = BASE64
-            .decode(ct_b64)
-            .map_err(|e| GodarkError::Encryption(format!("base64 decode: {e}")))?;
-        let nonce = msg.get("nonce").and_then(|v| v.as_u64()).unwrap_or(0);
-        let account_bytes = self.current_account_bytes();
-        let message_type = msg
-            .get("message_type")
-            .and_then(|v| v.as_str())
-            .unwrap_or(default_message_type);
-        let fencing_epoch = msg
-            .get("fencing_epoch")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-
-        let aad = proto_bridge::build_response_header_aad(
-            &account_bytes,
-            message_type,
-            ct.len() as u32,
-            nonce,
-            fencing_epoch,
-            &response_correlation_id_bytes(msg),
-            json_u64(msg, "session_seq").unwrap_or_default(),
-            self.session
-                .lock()
-                .map_err(|_| GodarkError::Session("Session mutex poisoned".into()))?
-                .conn_id()
-                .unwrap_or_default(),
-        );
-
-        self.session
-            .lock()
-            .map_err(|_| GodarkError::Session("Session mutex poisoned".into()))?
-            .decrypt_push(nonce, &aad, &ct)
-            .map_err(|e| GodarkError::Encryption(format!("Failed to decrypt ack: {e}")))
+        decrypt_push_plaintext(&self.session, &self.account, msg)
     }
 
     fn parse_mass_quote_response(
         &self,
         msg: &Value,
     ) -> Result<crate::types::MassQuoteAck, GodarkError> {
-        let plaintext = self.decrypt_command_plaintext(msg, "mass_quote_ack")?;
+        let plaintext = self.decrypt_command_plaintext(msg)?;
         reject_plain_ack_reply(msg, &plaintext, "mass_quote_ack")?;
         proto_bridge::parse_mass_quote_ack(&plaintext)
     }
@@ -1298,7 +1219,7 @@ impl GodarkClient {
         &self,
         msg: &Value,
     ) -> Result<crate::types::BatchCancelAck, GodarkError> {
-        let plaintext = self.decrypt_command_plaintext(msg, "batch_cancel_ack")?;
+        let plaintext = self.decrypt_command_plaintext(msg)?;
         reject_plain_ack_reply(msg, &plaintext, "batch_cancel_ack")?;
         proto_bridge::parse_batch_cancel_ack(&plaintext)
     }
@@ -1307,7 +1228,7 @@ impl GodarkClient {
         &self,
         msg: &Value,
     ) -> Result<crate::types::BatchModifyAck, GodarkError> {
-        let plaintext = self.decrypt_command_plaintext(msg, "batch_modify_ack")?;
+        let plaintext = self.decrypt_command_plaintext(msg)?;
         reject_plain_ack_reply(msg, &plaintext, "batch_modify_ack")?;
         proto_bridge::parse_batch_modify_ack(&plaintext)
     }
@@ -1317,7 +1238,7 @@ impl GodarkClient {
         msg: &Value,
         message_type: &str,
     ) -> Result<crate::types::CountAck, GodarkError> {
-        let plaintext = self.decrypt_command_plaintext(msg, message_type)?;
+        let plaintext = self.decrypt_command_plaintext(msg)?;
         reject_plain_ack_reply(msg, &plaintext, message_type)?;
         let ack = proto_bridge::parse_count_ack(&plaintext, message_type)?;
         if let Some(code) = ack.error_code {
@@ -1330,7 +1251,7 @@ impl GodarkClient {
     }
 
     fn parse_tpsl_ack_response(&self, msg: &Value) -> Result<crate::types::TpslAck, GodarkError> {
-        let plaintext = self.decrypt_command_plaintext(msg, "tpsl_ack")?;
+        let plaintext = self.decrypt_command_plaintext(msg)?;
         reject_plain_ack_reply(msg, &plaintext, "tpsl_ack")?;
         let ack = proto_bridge::parse_tpsl_ack(&plaintext)?;
         if let Some(code) = ack.error_code {
@@ -1459,11 +1380,11 @@ impl GodarkClient {
                     TransportEvent::EncryptedPush(val) => {
                         match decrypt_push_plaintext(&session, &account, &val) {
                             Ok(plaintext) => {
-                                let message_type = val
+                                let normalized_message_type = val
                                     .get("message_type")
                                     .and_then(|v| v.as_str())
-                                    .unwrap_or("");
-                                let normalized_message_type = normalize_message_type(message_type);
+                                    .unwrap_or("")
+                                    .to_string();
                                 if command_waiter_message(&normalized_message_type) {
                                     let mut enriched = val.clone();
                                     if let Some(obj) = enriched.as_object_mut() {
@@ -1508,7 +1429,7 @@ impl GodarkClient {
                                     match push {
                                         DecodedPush::Order(update) => {
                                             observe_place_order_update(&place_outcomes, &update);
-                                            deliver(&order_tx, update, "order");
+                                            deliver(&order_tx, *update, "order");
                                         }
                                         DecodedPush::PositionsSnapshot(snap) => {
                                             deliver(
@@ -1523,9 +1444,6 @@ impl GodarkClient {
                                                 snap,
                                                 "open_orders_snapshot",
                                             );
-                                        }
-                                        DecodedPush::AccountSummary(a) => {
-                                            deliver(&account_summary_tx, a, "account_summary");
                                         }
                                         DecodedPush::TpslUpdate(update) => {
                                             deliver(&tpsl_tx, update, "tpsl");
@@ -1757,15 +1675,6 @@ impl GodarkClient {
             .ok_or_else(|| GodarkError::Connection("Not authenticated".into()))
     }
 
-    fn current_account_bytes(&self) -> Vec<u8> {
-        self.account
-            .lock()
-            .ok()
-            .and_then(|g| *g)
-            .map(|u| u.as_bytes().to_vec())
-            .unwrap_or_default()
-    }
-
     fn resolve_symbol(&self, symbol: &str) -> Result<u64, GodarkError> {
         self.config.symbol_map.get(symbol).copied().ok_or_else(|| {
             GodarkError::Config(format!(
@@ -1815,10 +1724,8 @@ impl std::fmt::Debug for GodarkClient {
     }
 }
 
-/// Legacy opaque `api_key` sent as the WebSocket login token.
-///
-/// API-key clients do not use this path: they Ed25519-sign `GET /ws/v1` and
-/// send the API key id, timestamp, and signature.
+/// Signed WebSocket login: Ed25519-sign `GET /ws/v1` and send the API key
+/// id, timestamp, and signature.
 async fn establish_transport_connection(
     config: &GodarkConfig,
     transport: &Arc<AsyncMutex<EdgeTransport>>,
@@ -1862,15 +1769,13 @@ async fn establish_transport_connection(
         return Err(GodarkError::Authentication(err.to_string()));
     }
 
-    let uid = parse_account_from_auth(&auth_result).or_else(|_| {
-        config.account.ok_or_else(|| {
-            GodarkError::Authentication(
-                "auth response has no account and none configured \
-                     (set GODARK_ACCOUNT or pass .account() to the builder)"
-                    .into(),
-            )
-        })
-    })?;
+    let uid = match parse_account_from_auth(&auth_result) {
+        Ok(uid) => uid,
+        Err(e) => {
+            transport.disconnect().await;
+            return Err(e);
+        }
+    };
 
     {
         let mut guard = account_slot
@@ -2093,10 +1998,9 @@ fn deliver<T>(tx: &mpsc::Sender<T>, item: T, stream: &'static str) {
 }
 
 enum DecodedPush {
-    Order(OrderUpdate),
+    Order(Box<OrderUpdate>),
     PositionsSnapshot(PositionsSnapshot),
     OpenOrdersSnapshot(OpenOrdersSnapshot),
-    AccountSummary(AccountSummaryUpdate),
     LeverageSettings(LeverageSettings),
     TpslUpdate(TpslUpdate),
     Ignored,
@@ -2123,24 +2027,20 @@ fn decrypt_push_plaintext(
         .map(|u| u.as_bytes().to_vec())
         .unwrap_or_default();
     let message_type = msg
-        .get("message_type")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| GodarkError::Encryption("missing message_type".into()))?;
-    let message_type = normalize_message_type(message_type);
-    let fencing_epoch = json_u64(msg, "fencing_epoch").unwrap_or_default();
-    let conn_id = json_u64(msg, "conn_id").unwrap_or_else(|| {
-        session
-            .lock()
-            .ok()
-            .and_then(|s| s.conn_id())
-            .unwrap_or_default()
-    });
-
+        .get("message_type_id")
+        .and_then(Value::as_i64)
+        .and_then(|v| i32::try_from(v).ok())
+        .ok_or_else(|| GodarkError::Encryption("missing message_type_id".into()))?;
+    let header_u64 = |key: &str| {
+        json_u64(msg, key).ok_or_else(|| GodarkError::Encryption(format!("missing {key}")))
+    };
+    let fencing_epoch = header_u64("fencing_epoch")?;
+    let conn_id = header_u64("conn_id")?;
+    let session_seq = header_u64("session_seq")?;
     let corr_bytes = response_correlation_id_bytes(msg);
-    let session_seq = json_u64(msg, "session_seq").unwrap_or_default();
     let aad = proto_bridge::build_response_header_aad(
         &account_bytes,
-        &message_type,
+        message_type,
         ct.len() as u32,
         nonce,
         fencing_epoch,
@@ -2157,9 +2057,8 @@ fn decrypt_push_plaintext(
 }
 
 fn decode_decrypted_push(message_type: &str, plaintext: &[u8]) -> Result<DecodedPush, GodarkError> {
-    let message_type = normalize_message_type(message_type);
-    let message_type = message_type.as_str();
-    if message_type.ends_with("ack") {
+    // Core sends the account summary on WS only as the plaintext `account_update`.
+    if message_type.ends_with("ack") || message_type == "account_update" {
         return Ok(DecodedPush::Ignored);
     }
 
@@ -2172,9 +2071,9 @@ fn decode_decrypted_push(message_type: &str, plaintext: &[u8]) -> Result<Decoded
     }
 
     match proto_bridge::parse_sequencer_to_edge_message(plaintext, message_type)? {
-        EdgeMessage::OrderUpdate(update) => Ok(DecodedPush::Order(update)),
+        EdgeMessage::OrderUpdate(update) => Ok(DecodedPush::Order(Box::new(update))),
         EdgeMessage::PositionsSnapshot(snap) => Ok(DecodedPush::PositionsSnapshot(snap)),
-        EdgeMessage::AccountSummaryUpdate(a) => Ok(DecodedPush::AccountSummary(a)),
+        EdgeMessage::AccountSummaryUpdate(_) => Ok(DecodedPush::Ignored),
         EdgeMessage::LeverageSettings(settings) => Ok(DecodedPush::LeverageSettings(settings)),
         EdgeMessage::TpslUpdate(update) => Ok(DecodedPush::TpslUpdate(update)),
         EdgeMessage::Unknown => Ok(DecodedPush::Ignored),
@@ -2193,7 +2092,7 @@ fn reject_plain_ack_reply(
         .get("message_type")
         .and_then(|v| v.as_str())
         .unwrap_or(expected);
-    if normalize_message_type(message_type) != "ack" {
+    if message_type != "ack" {
         return Ok(());
     }
     match proto_bridge::parse_node_response(plaintext)? {
@@ -2207,7 +2106,7 @@ fn reject_plain_ack_reply(
             reject_text.as_deref(),
         )),
         other => Err(GodarkError::Order {
-            message: format!("expected {expected}, got {other:?}"),
+            message: format!("expected {expected}, got {}", other.kind_name()),
             error_code: None,
             user_message: None,
         }),
@@ -2215,34 +2114,10 @@ fn reject_plain_ack_reply(
 }
 
 fn command_waiter_message(message_type: &str) -> bool {
-    let normalized = normalize_message_type(message_type);
-    normalized == "get_order" || normalized.ends_with("_ack") || normalized == "ack"
+    message_type == "get_order" || message_type.ends_with("_ack") || message_type == "ack"
 }
 
-/// Canonicalize docs-wire aliases before rebuilding response AAD or routing
-/// command replies. The current edge emits snake_case, but older docs-wire
-/// adapters emitted `MassQuoteAck` / `MASS_QUOTE_ACK`.
-fn normalize_message_type(message_type: &str) -> String {
-    let compact: String = message_type
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect();
-    match compact.as_str() {
-        "massquoteack" => "mass_quote_ack".into(),
-        "batchcancelack" => "batch_cancel_ack".into(),
-        "batchmodifyack" => "batch_modify_ack".into(),
-        "cancelallack" => "cancel_all_ack".into(),
-        "closeallack" => "close_all_ack".into(),
-        "reverseack" => "reverse_ack".into(),
-        "tpslack" => "tpsl_ack".into(),
-        "getorder" => "get_order".into(),
-        _ => message_type.trim().replace('-', "_").to_ascii_lowercase(),
-    }
-}
-
-/// Resolve a command waiter by wire or plaintext correlation.
-/// A 32-char hex id and a decimal id name the same u128. A reply whose keys
+/// Resolve a command waiter by wire or plaintext correlation. A reply whose keys
 /// match no waiter completes nothing, even when only one command is in flight.
 fn take_encrypted_ack_waiter(
     waiters: &mut HashMap<u128, oneshot::Sender<Value>>,
@@ -2256,19 +2131,10 @@ fn take_encrypted_ack_waiter(
     None
 }
 
+/// Proto body correlation: exactly 16 bytes, LE u128.
 fn corr_bytes_to_u128(raw: &[u8]) -> Option<u128> {
-    if raw.len() == 16 {
-        let mut arr = [0u8; 16];
-        arr.copy_from_slice(raw);
-        // Proto body stores correlation as LE u128.
-        Some(u128::from_le_bytes(arr))
-    } else if raw.len() == 8 {
-        let mut arr = [0u8; 8];
-        arr.copy_from_slice(raw);
-        Some(u128::from(u64::from_le_bytes(arr)))
-    } else {
-        None
-    }
+    let arr: [u8; 16] = raw.try_into().ok()?;
+    Some(u128::from_le_bytes(arr))
 }
 
 fn is_terminal_place_update(update: &OrderUpdate) -> bool {
@@ -2347,15 +2213,13 @@ pub(crate) fn order_not_found_as_absent(err: GodarkError) -> GodarkError {
         GodarkError::Order {
             error_code: Some(ref code),
             ..
-        } if code == "ORDER_NOT_FOUND" || code == "2003" => GodarkError::NotFound,
+        } if crate::order_error_code::find_symbolic(code).map(|e| e.code)
+            == Some(crate::generated::common::v1::OrderErrorCode::OrderNotFound as u16) =>
+        {
+            GodarkError::NotFound
+        }
         other => other,
     }
-}
-
-fn json_str<'a>(msg: &'a Value, key: &str) -> Option<&'a str> {
-    msg.get(key)
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
 }
 
 /// Map the public plaintext `account_update` onto the account summary receiver.
@@ -2364,32 +2228,24 @@ fn parse_cleartext_account_update(msg: &Value, account: AccountId) -> Option<Acc
     if msg.get("type").and_then(Value::as_str) != Some("account_update") {
         return None;
     }
-    let timestamp = json_u64(msg, "timestamp").unwrap_or_default();
-    let summary = msg.get("summary").and_then(|v| {
-        if v.is_null() {
-            return None;
-        }
-        Some(AccountSummary {
-            cash_balance: json_str(v, "cash_balance").unwrap_or("0").to_string(),
-            unrealized_pnl: json_str(v, "unrealized_pnl").unwrap_or("0").to_string(),
-            equity: json_str(v, "equity").unwrap_or("0").to_string(),
-            position_margin: json_str(v, "position_margin").unwrap_or("0").to_string(),
-            order_margin: json_str(v, "order_margin").unwrap_or("0").to_string(),
-            initial_margin: json_str(v, "initial_margin").unwrap_or("0").to_string(),
-            maintenance_margin: json_str(v, "maintenance_margin").unwrap_or("0").to_string(),
-            available: json_str(v, "available").unwrap_or("0").to_string(),
-            withdrawable: json_str(v, "withdrawable").unwrap_or("0").to_string(),
-            pending_withdrawals: json_str(v, "pending_withdrawals")
-                .unwrap_or("0")
-                .to_string(),
-            realized_pnl: json_str(v, "realized_pnl").unwrap_or("0").to_string(),
-        })
-    });
+    let Some(timestamp) = msg
+        .get("timestamp")
+        .and_then(Value::as_str)
+        .and_then(|s| s.parse().ok())
+    else {
+        tracing::warn!("account_update without a decimal-string timestamp dropped");
+        return None;
+    };
+    // A summary with a missing or non-string field is unknown, never zero.
+    let summary = msg
+        .get("summary")
+        .filter(|v| !v.is_null())
+        .and_then(|v| serde_json::from_value::<AccountSummary>(v.clone()).ok());
     Some(AccountSummaryUpdate {
         account,
         server_timestamp: timestamp,
         summary,
-        as_of_tx: json_u64(msg, "as_of_tx").unwrap_or_default(),
+        as_of_tx: None,
     })
 }
 
@@ -2413,30 +2269,9 @@ fn json_u64(msg: &Value, key: &str) -> Option<u64> {
     })
 }
 
+/// Edge `correlation_id`: a decimal string, as core sends it.
 fn json_u128(msg: &Value, key: &str) -> Option<u128> {
-    msg.get(key).and_then(|v| {
-        v.as_u64()
-            .map(u128::from)
-            .or_else(|| v.as_str().and_then(parse_u128_wire))
-    })
-}
-
-/// Edge `correlation_id`: 32-char hex (or dashed UUID) first, otherwise decimal.
-/// Matches the JS waiter (`^[0-9a-f]{32}$` before `BigInt`).
-fn parse_u128_wire(raw: &str) -> Option<u128> {
-    let s = raw.trim();
-    if s.is_empty() {
-        return None;
-    }
-    let lower = s.to_ascii_lowercase();
-    if let Some(hex) = lower.strip_prefix("0x") {
-        return u128::from_str_radix(hex, 16).ok();
-    }
-    let compact: String = lower.chars().filter(|c| *c != '-').collect();
-    if compact.len() == 32 && compact.chars().all(|c| c.is_ascii_hexdigit()) {
-        return u128::from_str_radix(&compact, 16).ok();
-    }
-    s.parse().ok()
+    crate::wire::parse_correlation_text(msg.get(key)?)
 }
 
 fn response_correlation_id_bytes(msg: &Value) -> Vec<u8> {
@@ -2454,6 +2289,7 @@ mod tests {
 
     use super::*;
     use crate::enums::{OrderType, Side, TimeInForce};
+    use crate::generated::common::v1::ResponseMessageType;
     use crate::types::{Confirmation, ReconnectEvent};
 
     fn test_config() -> GodarkConfig {
@@ -2685,16 +2521,14 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
 
     #[test]
     fn get_order_cleartext_not_found_is_the_not_found_result() {
-        for code in ["ORDER_NOT_FOUND", "2003"] {
-            let err = crate::order_error_code::make_order_error_from_json(
-                Some("order not found".into()),
-                Some(code.into()),
-            );
-            assert!(matches!(
-                order_not_found_as_absent(err),
-                GodarkError::NotFound
-            ));
-        }
+        let err = crate::order_error_code::make_order_error_from_json(
+            Some("order not found".into()),
+            Some("ORDER_NOT_FOUND".into()),
+        );
+        assert!(matches!(
+            order_not_found_as_absent(err),
+            GodarkError::NotFound
+        ));
         let other = crate::order_error_code::make_order_error_from_json(
             Some("busy".into()),
             Some("SEQUENCER_BUSY".into()),
@@ -2871,6 +2705,9 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
         event_tx
             .send(TransportEvent::AccountUpdate(json!({
                 "type": "account_update",
+                "account_mode": "CLASSIC",
+                "quote": "USDC",
+                "balances": [],
                 "timestamp": "42",
                 "summary": {
                     "cash_balance": "10.5",
@@ -2883,7 +2720,8 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
                     "maintenance_margin": "0",
                     "withdrawable": "0",
                     "pending_withdrawals": "0",
-                    "realized_pnl": "0"
+                    "realized_pnl": "0",
+                    "referral_unclaimed_rewards": "0.25"
                 }
             })))
             .await
@@ -2896,7 +2734,29 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
         assert_eq!(summary.available, "7");
         assert_eq!(summary.order_margin, "1");
         assert_eq!(summary.cash_balance, "10.5");
+        assert_eq!(summary.referral_unclaimed_rewards, "0.25");
         assert_eq!(mar.server_timestamp, 42);
+        assert_eq!(mar.as_of_tx, None);
+
+        event_tx
+            .send(TransportEvent::AccountUpdate(json!({
+                "type": "account_update",
+                "account_mode": "CLASSIC",
+                "quote": "USDC",
+                "summary": {"cash_balance": "10.5"},
+                "balances": [],
+                "timestamp": "44"
+            })))
+            .await
+            .expect("send partial summary");
+        let partial = tokio::time::timeout(Duration::from_millis(200), mar_rx.recv())
+            .await
+            .expect("margin timeout")
+            .expect("margin");
+        assert!(
+            partial.summary.is_none(),
+            "a partial summary is unknown, not zero"
+        );
 
         event_tx
             .send(TransportEvent::AccountUpdate(json!({
@@ -3081,22 +2941,7 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
     }
 
     #[test]
-    fn correlation_hex_or_decimal_and_single_inflight_fallback() {
-        let n: u128 = 0x1339_6737_5519_8158_3490_4458_1307_2284;
-        let hex = format!("{n:032x}");
-        assert_eq!(parse_u128_wire(&hex), Some(n));
-        assert_eq!(parse_u128_wire(&n.to_string()), Some(n));
-        let dashed = format!(
-            "{}-{}-{}-{}-{}",
-            &hex[0..8],
-            &hex[8..12],
-            &hex[12..16],
-            &hex[16..20],
-            &hex[20..]
-        );
-        assert_eq!(parse_u128_wire(&dashed), Some(n));
-        assert_eq!(parse_u128_wire("99"), Some(99));
-
+    fn unmatched_correlation_completes_no_waiter() {
         let (tx, _rx) = oneshot::channel();
         let mut waiters = HashMap::new();
         waiters.insert(1u128, tx);
@@ -3136,31 +2981,67 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
         account: AccountId,
         conn_id: u64,
         nonce: u64,
-        message_type: &str,
+        message_type: ResponseMessageType,
         wire_corr: u128,
         plaintext: &[u8],
     ) -> Value {
+        let corr = if wire_corr == 0 {
+            vec![]
+        } else {
+            wire_corr.to_be_bytes().to_vec()
+        };
         let aad = proto_bridge::build_response_header_aad(
             account.as_bytes(),
-            message_type,
+            message_type as i32,
             (plaintext.len() + crate::hpke::TAG_LEN) as u32,
             nonce,
             0,
-            &wire_corr.to_be_bytes(),
+            &corr,
             0,
             conn_id,
         );
         let ct = server
             .seal_s2c(&crate::hpke::nonce_from_u64(nonce), &aad, plaintext)
             .unwrap();
-        json!({
-            "type": "encrypted_push",
-            "message_type": message_type,
-            "nonce": nonce,
-            "conn_id": conn_id,
-            "correlation_id": format!("{wire_corr:032x}"),
-            "encrypted_body": BASE64.encode(ct),
+        crate::wire::encrypted_push_to_json(&crate::generated::edge::v1::EncryptedEdgeResponse {
+            version: crate::hpke::WIRE_VERSION,
+            header: Some(crate::generated::edge::v1::ResponseHeader {
+                account: account.as_bytes().to_vec(),
+                message_type: message_type as i32,
+                body_length: ct.len() as u32,
+                nonce,
+                fencing_epoch: 0,
+                correlation_id: corr,
+                session_seq: 0,
+                conn_id,
+            }),
+            encrypted_body: ct,
         })
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn push_aad_uses_the_header_message_type_int() {
+        let seq = crate::hpke::StaticKeyPair::generate().unwrap();
+        let account = AccountId::from_bytes([7; AccountId::LEN]);
+        let client = GodarkClient::new(test_config());
+        *client.account.lock().unwrap() = Some(account);
+        let encapped = {
+            let mut session = client.session.lock().unwrap();
+            let enc = session.setup(seq.public_key(), account, 11).unwrap();
+            session.establish().unwrap();
+            enc
+        };
+        let server =
+            crate::hpke::open_session(&seq, &encapped, &crate::hpke::info_for_conn(account, 11))
+                .unwrap();
+        let mut push = sealed_push(&server, account, 11, 1, ResponseMessageType::Ack, 5, b"x");
+        push["message_type_id"] = json!(9_999);
+        let session = Arc::clone(&client.session);
+        let slot = Arc::clone(&client.account);
+        assert!(decrypt_push_plaintext(&session, &slot, &push).is_err());
+        let ok = sealed_push(&server, account, 11, 2, ResponseMessageType::Ack, 5, b"x");
+        assert_eq!(decrypt_push_plaintext(&session, &slot, &ok).unwrap(), b"x");
     }
 
     #[tokio::test]
@@ -3202,7 +3083,7 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
                 account,
                 conn_id,
                 1,
-                "ack",
+                ResponseMessageType::Ack,
                 place_corr,
                 &late_place_ack,
             )))
@@ -3226,7 +3107,7 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
                 account,
                 conn_id,
                 2,
-                "ack",
+                ResponseMessageType::Ack,
                 get_order_corr,
                 &get_order_reply,
             )))
@@ -3291,29 +3172,16 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
             ..Default::default()
         }
         .encode_to_vec();
-        let nonce = 1u64;
-        let aad = proto_bridge::build_response_header_aad(
-            account.as_bytes(),
-            "mass_quote_ack",
-            (plaintext.len() + crate::hpke::TAG_LEN) as u32,
-            nonce,
-            0,
-            &[],
-            0,
-            conn_id,
-        );
-        let ct = server
-            .seal_s2c(&crate::hpke::nonce_from_u64(nonce), &aad, &plaintext)
-            .unwrap();
         event_tx
-            .send(TransportEvent::EncryptedPush(json!({
-                "type": "encrypted_push",
-                "message_type": "mass_quote_ack",
-                "nonce": nonce,
-                "conn_id": conn_id,
-                "correlation_id": 0,
-                "encrypted_body": BASE64.encode(ct),
-            })))
+            .send(TransportEvent::EncryptedPush(sealed_push(
+                &server,
+                account,
+                conn_id,
+                1,
+                ResponseMessageType::MassQuoteAck,
+                0,
+                &plaintext,
+            )))
             .await
             .unwrap();
         let delivered = tokio::time::timeout(Duration::from_secs(1), rx)
@@ -3432,23 +3300,17 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
     }
 
     #[test]
-    fn command_ack_classification_normalizes_documented_aliases() {
-        for message_type in [
-            "mass_quote_ack",
-            "MassQuoteAck",
-            "MASS_QUOTE_ACK",
-            "batch-cancel-ack",
-            "ACK",
-            "GetOrder",
-        ] {
+    fn command_ack_classification_is_exact_match() {
+        for message_type in ["mass_quote_ack", "batch_cancel_ack", "ack", "get_order"] {
             assert!(
                 command_waiter_message(message_type),
                 "{message_type} must route to a command waiter"
             );
         }
+        for alias in ["MassQuoteAck", "MASS_QUOTE_ACK", "ACK", "GetOrder"] {
+            assert!(!command_waiter_message(alias), "{alias} must be refused");
+        }
         assert!(!command_waiter_message("order_update"));
-        assert_eq!(normalize_message_type("MassQuoteAck"), "mass_quote_ack");
-        assert_eq!(normalize_message_type("MASS_QUOTE_ACK"), "mass_quote_ack");
 
         // Protobuf body correlations are canonically LE. Envelope correlations
         // are already parsed from their canonical BE representation before
@@ -3462,5 +3324,7 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
             corr_bytes_to_u128(&correlation.to_be_bytes()),
             Some(correlation)
         );
+        assert_eq!(corr_bytes_to_u128(&7u64.to_le_bytes()), None);
+        assert_eq!(corr_bytes_to_u128(&[0u8; 17]), None);
     }
 }

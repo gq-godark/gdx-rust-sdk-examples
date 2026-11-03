@@ -33,6 +33,12 @@ pub async fn connect_websocket(url: &str, cfg: &TransportConfig) -> Result<WsStr
     let connect_inner = async {
         if cfg.tls_skip_verify {
             let request = build_request(url, cfg)?;
+            let host = request.uri().host().unwrap_or("");
+            if !is_loopback_host(host) {
+                return Err(GodarkError::Config(format!(
+                    "tls_skip_verify is only allowed for loopback hosts, not {host:?}"
+                )));
+            }
             let tls = native_tls::TlsConnector::builder()
                 .danger_accept_invalid_certs(true)
                 .build()
@@ -59,6 +65,14 @@ pub async fn connect_websocket(url: &str, cfg: &TransportConfig) -> Result<WsStr
 
 fn ws_err_to_godark(e: WsError) -> GodarkError {
     GodarkError::Connection(format!("WebSocket connect: {e}"))
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 #[cfg(test)]
@@ -111,5 +125,27 @@ mod tests {
             ..TransportConfig::default()
         };
         assert!(cfg.tls_skip_verify);
+    }
+
+    #[test]
+    fn tls_skip_verify_is_loopback_only() {
+        for host in ["localhost", "127.0.0.1", "[::1]"] {
+            assert!(is_loopback_host(host), "{host}");
+        }
+        for host in ["api.godark.xyz", "10.0.0.1", ""] {
+            assert!(!is_loopback_host(host), "{host}");
+        }
+    }
+
+    #[tokio::test]
+    async fn tls_skip_verify_refuses_a_remote_host() {
+        let cfg = TransportConfig {
+            tls_skip_verify: true,
+            ..TransportConfig::default()
+        };
+        let err = connect_websocket("wss://api.example.com/ws/v1", &cfg)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, GodarkError::Config(_)), "{err:?}");
     }
 }

@@ -544,9 +544,9 @@ fn decode_node_response_variant(
         }
         "account_update" => {
             let s = sequencer::AccountSummaryUpdate::decode(payload)?;
-            Ok(NodeResponseKind::AccountSummaryUpdate(
+            Ok(NodeResponseKind::AccountSummaryUpdate(Box::new(
                 parse_account_summary_update(s)?,
-            ))
+            )))
         }
         "mass_quote_ack" => {
             let a = sequencer::MassQuoteAck::decode(payload)?;
@@ -671,7 +671,7 @@ pub fn build_request_header(
 #[allow(clippy::too_many_arguments)]
 pub fn build_response_header_aad(
     account: &[u8],
-    message_type: &str,
+    message_type: i32,
     body_length: u32,
     nonce: u64,
     fencing_epoch: u64,
@@ -681,7 +681,7 @@ pub fn build_response_header_aad(
 ) -> Vec<u8> {
     let header = edge::ResponseHeader {
         account: account.to_vec(),
-        message_type: enums::response_message_type_to_proto(message_type),
+        message_type,
         body_length,
         nonce,
         fencing_epoch,
@@ -710,7 +710,7 @@ pub enum NodeResponseKind {
     },
     OpenOrdersSnapshot(OpenOrdersSnapshot),
     PositionsSnapshot(PositionsSnapshot),
-    AccountSummaryUpdate(AccountSummaryUpdate),
+    AccountSummaryUpdate(Box<AccountSummaryUpdate>),
     MassQuoteAck {
         correlation_id: Vec<u8>,
         ack: crate::types::MassQuoteAck,
@@ -735,16 +735,29 @@ impl NodeResponseKind {
             _ => None,
         }
     }
+
+    /// Variant name only. Error text must not carry the decoded order rows.
+    pub(crate) fn kind_name(&self) -> &'static str {
+        match self {
+            Self::Ack { .. } => "ack",
+            Self::OpenOrdersSnapshot(_) => "open_orders_snapshot",
+            Self::PositionsSnapshot(_) => "positions_snapshot",
+            Self::AccountSummaryUpdate(_) => "account_update",
+            Self::MassQuoteAck { .. } => "mass_quote_ack",
+            Self::BatchCancelAck(_) => "batch_cancel_ack",
+            Self::BatchModifyAck(_) => "batch_modify_ack",
+            Self::CountAck(_) => "count_ack",
+            Self::TpslAck(_) => "tpsl_ack",
+            Self::GetOrder { .. } => "get_order",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 /// Body correlation from a raw protobuf decode. This does not call
 /// `reject_whole_batch`, so a whole-request reject still names its waiter.
 pub(crate) fn peek_body_correlation(data: &[u8], expected: Option<&str>) -> Option<Vec<u8>> {
-    let expected = expected.map(|raw| {
-        let normalized = raw.trim().replace('-', "_").to_ascii_lowercase();
-        normalized
-    });
-    decode_body_correlation(expected.as_deref().unwrap_or("ack"), data)
+    decode_body_correlation(expected.unwrap_or("ack"), data)
 }
 
 fn decode_body_correlation(variant: &str, payload: &[u8]) -> Option<Vec<u8>> {
@@ -777,14 +790,10 @@ pub fn parse_node_response_with_expected(
     data: &[u8],
     expected: Option<&str>,
 ) -> Result<NodeResponseKind, GodarkError> {
-    let expected = expected.map(|s| {
-        let s = s.trim().replace('-', "_").to_ascii_lowercase();
-        s
-    });
-    decode_node_response_variant(expected.as_deref().unwrap_or("ack"), data)
+    decode_node_response_variant(expected.unwrap_or("ack"), data)
 }
 
-const ORDER_NOT_FOUND: u32 = 2003;
+const ORDER_NOT_FOUND: u32 = crate::generated::common::v1::OrderErrorCode::OrderNotFound as u32;
 
 /// Decode a private Get Order body. Only an explicit `ORDER_NOT_FOUND` ack is
 /// authoritative absence; a missing row is a malformed/ambiguous response.
@@ -815,7 +824,7 @@ pub(crate) fn interpret_get_order(kind: NodeResponseKind) -> Result<OrderRow, Go
             reject_text.as_deref(),
         )),
         other => Err(GodarkError::Order {
-            message: format!("expected get_order, got {other:?}"),
+            message: format!("expected get_order, got {}", other.kind_name()),
             error_code: None,
             user_message: None,
         }),
@@ -879,7 +888,7 @@ pub fn parse_tpsl_ack(data: &[u8]) -> Result<TpslAck, GodarkError> {
             reject_text.as_deref(),
         )),
         other => Err(GodarkError::Order {
-            message: format!("Expected tpsl_ack, got {other:?}"),
+            message: format!("Expected tpsl_ack, got {}", other.kind_name()),
             error_code: None,
             user_message: None,
         }),
@@ -942,7 +951,7 @@ pub fn parse_count_ack(data: &[u8], expected: &str) -> Result<CountAck, GodarkEr
             reject_text.as_deref(),
         )),
         other => Err(GodarkError::Order {
-            message: format!("Expected count ack, got {other:?}"),
+            message: format!("Expected count ack, got {}", other.kind_name()),
             error_code: None,
             user_message: None,
         }),
@@ -1145,7 +1154,7 @@ pub fn parse_account_summary_update(
     Ok(AccountSummaryUpdate {
         account: account_from_bytes(&msg.account)?,
         server_timestamp: msg.server_timestamp,
-        as_of_tx: msg.as_of_tx,
+        as_of_tx: Some(msg.as_of_tx),
         summary: msg.summary.map(|a| AccountSummary {
             cash_balance: a.cash_balance,
             unrealized_pnl: a.unrealized_pnl,
@@ -1158,6 +1167,7 @@ pub fn parse_account_summary_update(
             withdrawable: a.withdrawable,
             pending_withdrawals: a.pending_withdrawals,
             realized_pnl: a.realized_pnl,
+            referral_unclaimed_rewards: a.referral_unclaimed_rewards,
         }),
     })
 }
@@ -2279,7 +2289,7 @@ mod tests {
             }],
         };
         let parsed =
-            parse_node_response_with_expected(&ack.encode_to_vec(), Some("MASS_QUOTE_ACK"))
+            parse_node_response_with_expected(&ack.encode_to_vec(), Some("mass_quote_ack"))
                 .expect("raw mass quote ack");
         assert_eq!(
             parsed.body_correlation_id(),
@@ -2396,8 +2406,9 @@ mod tests {
 
     #[test]
     fn test_build_response_header_aad_deterministic() {
-        let a = build_response_header_aad(&TEST_ACCOUNT, "ack", 100, 11, 12, &TEST_CORR, 42, 7);
-        let b = build_response_header_aad(&TEST_ACCOUNT, "ack", 100, 11, 12, &TEST_CORR, 42, 7);
+        let ack = pb::ResponseMessageType::Ack as i32;
+        let a = build_response_header_aad(&TEST_ACCOUNT, ack, 100, 11, 12, &TEST_CORR, 42, 7);
+        let b = build_response_header_aad(&TEST_ACCOUNT, ack, 100, 11, 12, &TEST_CORR, 42, 7);
         assert_eq!(a, b);
         let header = edge::ResponseHeader::decode(a.as_slice()).expect("decode");
         assert_eq!(header.correlation_id, TEST_CORR);

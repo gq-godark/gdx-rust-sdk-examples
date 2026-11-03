@@ -181,20 +181,9 @@ fn normalize_inbound_value(val: &Value) -> Value {
     }
 }
 
-/// Non-zero correlation on a normalized ack or error. Decimal or 32-char hex.
+/// Non-zero correlation on a normalized ack or error (decimal string).
 fn reply_correlation(val: &Value) -> Option<u128> {
-    let raw = val.get("correlation_id")?;
-    let parsed = if let Some(n) = raw.as_u64() {
-        u128::from(n)
-    } else {
-        let text = raw.as_str()?.trim();
-        if text.len() == 32 && text.chars().all(|c| c.is_ascii_hexdigit()) {
-            u128::from_str_radix(text, 16).ok()?
-        } else {
-            text.parse().ok()?
-        }
-    };
-    (parsed != 0).then_some(parsed)
+    wire::parse_correlation_text(val.get("correlation_id")?).filter(|c| *c != 0)
 }
 
 /// Reply to an edge `{"op":"ping","id":..}` with `{"op":"pong","id":<same id>}`.
@@ -612,10 +601,13 @@ impl EdgeTransport {
                                     }
                                 }
                                 Ok(DecodedBinary::EncryptedPush(push)) => {
-                                    if let Some(val) = wire::encrypted_push_to_json(&push) {
-                                        let _ = event_tx
-                                            .send(TransportEvent::EncryptedPush(val))
-                                            .await;
+                                    match wire::encrypted_push_to_json(&push) {
+                                        Ok(val) => {
+                                            let _ = event_tx
+                                                .send(TransportEvent::EncryptedPush(val))
+                                                .await;
+                                        }
+                                        Err(e) => tracing::warn!("encrypted_push refused: {e}"),
                                     }
                                 }
                                 Ok(DecodedBinary::Ignored)
