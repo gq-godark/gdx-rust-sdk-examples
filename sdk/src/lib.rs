@@ -11,6 +11,7 @@ mod enums;
 mod error;
 mod generated;
 mod heartbeat;
+mod history;
 mod hpke;
 mod instruments;
 mod order_error_catalog;
@@ -75,6 +76,7 @@ pub use enums::{
     CancelReason, OrderStatus, OrderType, OrderUpdateType, Side, StpMode, TimeInForce,
 };
 pub use error::GodarkError;
+pub use history::{open_order_history, open_sealed_record, parse_viewing_key, ViewingKey};
 pub use hpke::open_base;
 pub use order_error_code::{find as find_order_error, OrderErrorEntry, ORDER_ERROR_CODES};
 pub use rest_client::{GodarkRestClient, GodarkRestClientBuilder};

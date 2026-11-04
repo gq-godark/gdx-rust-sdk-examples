@@ -60,3 +60,4 @@ ed25519-dalek = { version = "2", features = ["pem"] }
 tracing = "0.1"
 thiserror = "2"
 bs58 = "0.5.1"
+bech32 = "0.11"

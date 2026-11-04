@@ -871,7 +871,8 @@ impl GodarkRestClient {
     }
 
     /// Sealed history page (`GET /api/v1/history/records`). Records stay sealed;
-    /// open each content key with [`crate::open_base`].
+    /// open each with [`crate::open_order_history`] and the key from
+    /// [`crate::parse_viewing_key`].
     pub async fn get_history_records(
         &self,
         kind: &str,
