@@ -870,7 +870,8 @@ impl GodarkRestClient {
         self.http.get_volume().await
     }
 
-    /// Sealed history page (`GET /api/v1/history/records`). Records stay sealed.
+    /// Sealed history page (`GET /api/v1/history/records`). Records stay sealed;
+    /// open each content key with [`crate::open_base`].
     pub async fn get_history_records(
         &self,
         kind: &str,

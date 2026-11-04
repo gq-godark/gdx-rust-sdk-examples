@@ -287,8 +287,13 @@ mod tests {
         let ct = sender
             .seal(b"0123456789abcdef0123456789abcdef", b"aad")
             .unwrap();
-        let pt = open_base(&seq.private, &enc.to_bytes(), info, &ct, b"aad").unwrap();
+        let enc = enc.to_bytes();
+        let pt = crate::open_base(&seq.private, &enc, info, &ct, b"aad").unwrap();
         assert_eq!(pt, b"0123456789abcdef0123456789abcdef");
+
+        let mut tampered = ct.clone();
+        *tampered.last_mut().unwrap() ^= 1;
+        assert!(crate::open_base(&seq.private, &enc, info, &tampered, b"aad").is_err());
     }
     fn golden() -> serde_json::Value {
         serde_json::from_str(include_str!("../tests/golden/vectors.json")).unwrap()
