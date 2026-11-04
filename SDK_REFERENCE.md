@@ -27,35 +27,25 @@ serialized as a Solana-style base58 string.
   the account in the login reply, then this value.
 - `GodarkRestClient::get_account()` is not an identity accessor. It performs an
   encrypted account-margin snapshot request and returns `AccountSummaryUpdate`.
-- `GodarkRestClient::get_me()` is not available. `/api/v1/auth/me` requires a
-  browser session cookie, and this SDK does not send one. Use
-  `client.account()` for the account you set at connect.
-
-The Rust public API does not expose a UUID-named identity compatibility alias,
-so examples should not introduce one. Protocol fields that still have
-settlement-specific legacy names are not renamed by this reference.
+- Use `client.account()` for the account you set at connect. There is no
+  profile route for API keys.
 
 ## Configuration
 
 API key-pair authentication requires:
 
 - `GODARK_API_KEY_ID`
-- `GODARK_PRIVATE_KEY`
-- `GODARK_PRIVATE_KEY`
+- `GODARK_PRIVATE_KEY` (PEM text) or `GODARK_PRIVATE_KEY_PATH`
 
-The builders also accept the corresponding values directly. A legacy
-single-token `.api_key(...)` mode exists for local/static-key setups and must
-not be combined with `api_key_id` / `private_key`. Current edges treat it
-as a browser-session token, not an API key.
+The builders also accept the corresponding values directly. There is no
+token login.
 
 Useful overrides:
 
 - `GODARK_EDGE_URL` / `GDX_EDGE_URL`: WebSocket edge URL; also converted from
   `ws(s)` to `http(s)` when the REST URL is not set.
 - `GODARK_REST_URL` / `GDX_REST_URL`: explicit REST origin.
-- `GDX_HPKE_STATIC_PUBLIC_KEY`: 64-hex sequencer HPKE pin. Accepted aliases are
-  `GDX_HPKE_STATIC_PUBKEY`, `GODARK_HPKE_STATIC_PUBLIC_KEY`, and
-  `VITE_GDX_HPKE_STATIC_PUBKEY`.
+- `GDX_HPKE_STATIC_PUBLIC_KEY`: 64-hex sequencer HPKE pin. Also read: `GODARK_HPKE_STATIC_PUBLIC_KEY`.
 - `GODARK_ACCOUNT` / `GDX_ACCOUNT`: canonical account fallback.
 
 REST has baked Testnet and Devnet HPKE pins. Localnet REST requires an explicit
@@ -80,8 +70,7 @@ println!("account={}", client.account().expect("account after connect"));
 ```
 
 `connect()` signs the websocket login with the Ed25519 private key
-(PKCS#8 PEM text or a path) over `{timestamp}GET/ws/v1`. A legacy
-`.api_key(...)` token is sent only when no key id is set.
+(PKCS#8 PEM text or a path) over `{timestamp}GET/ws/v1`.
 
 ### Channels
 
@@ -109,16 +98,13 @@ Take each receiver before `connect()`; each receiver is single-consumer:
 - `take_order_receiver()`
 - `take_open_orders_snapshot_receiver()`
 - `take_positions_snapshot_receiver()`
-- `take_system_health_receiver()`
-- `take_balance_receiver()`
-- `take_account_margin_receiver()`
+- `take_account_summary_receiver()`
 - `take_leverage_settings_receiver()`
 - `take_funding_rate_receiver()`
 - `take_error_receiver()`
 - `take_reconnect_receiver()`
 
-`BalanceUpdate` is the collateral-balance stream. `AccountSummaryUpdate`
-(alias `AccountMarginUpdate`) contains the canonical `account` separately
+`AccountSummaryUpdate` contains the canonical `account` separately
 from its optional `AccountSummary`. A `null` summary means unknown, not zero. `PositionsSnapshot` is the authoritative positions collection.
 
 ### WebSocket commands
@@ -139,15 +125,15 @@ from its optional `AccountSummary`. A `null` summary means unknown, not zero. `P
 | `batch_cancel(...)` / `batch_modify(...)` | Up to 20 order operations |
 
 Prices and sizes on place / modify / mass-quote / batch-modify / TP-SL /
-`quote_notional` / `min_fill_size` / triggers are human **decimal strings
+`quote_notional` / `min_fill_size` are human **decimal strings
 only** (`&str` / `String`), for example `"0.01"` or `Some("67500.5")`.
 There is no public `f64` / `f32` / integer conversion helper for trading
 inputs; pass venue decimal strings and let `normalize_decimal` validate them.
 `PlaceOrderOptions` also carries `reduce_only`, `post_only`, `stp_mode`,
 `quote_notional` (decimal string, XOR with base quantity), `peg_offset_bps`,
-`trigger_price`, `take_profit_price`, `stop_loss_price`, `slippage_bps`, and
-`client_order_id`. `slippage_bps` is accepted only on `MARKET` and
-`STOP_MARKET` (basis points; `None` delegates to the venue limit). A peg
+`take_profit_price`, `stop_loss_price`, `slippage_bps`, and
+`client_order_id`. `slippage_bps` is accepted only on `MARKET`
+(basis points; `None` delegates to the venue limit). A peg
 (`peg_offset_bps`) is not post-only; `post_only` stays false unless you set it.
 
 A bot-generated `client_order_id` is sealed inside the encrypted place. The sequencer owns the live mapping. There is no `POST /orders/_register_coid`. If the place outcome is unknown, query Get Order by that client id before retrying, then cancel the returned venue order id. Disconnect does not cancel resting orders.
@@ -182,7 +168,7 @@ let mut client = GodarkRestClient::builder()
 
 client.connect().await?;
 println!("account={}", client.account().expect("account after connect"));
-let account_margin = client.get_account().await?;
+let account_summary = client.get_account().await?;
 ```
 
 ### Authentication and identity
@@ -192,7 +178,6 @@ let account_margin = client.get_account().await?;
 | `connect()` | Requires the API key triple and an explicit account, then loads instruments. Does not call `/auth/token`. |
 | `disconnect()` | Drops the local session. There is no token to revoke. |
 | `account()` | Account supplied to the builder or `GODARK_ACCOUNT` |
-| `get_me()` | Returns an error. Browser session cookies are not implemented. |
 
 ### Encrypted REST commands
 
@@ -222,7 +207,6 @@ not expose `PlaceOrderOptions`, explicit confirmation selection, or
 | `get_order(order_id)` | Encrypted private order row for the owner |
 | `get_order_by_client_id(client_id)` | Same row, selected by the bot client id |
 | `await_terminal_status(...)` | Poll lookup until filled, cancelled, or rejected |
-| `get_leverage()` | Returns an explicit unsupported error on the current edge (`GET /api/v1/leverage` is 405); use encrypted `update_leverage()` and the WebSocket leverage stream |
 | `get_funding_rates()` | Public funding-rate snapshot |
 | `get_open_interest()` | Public open-interest snapshot |
 | `get_volume()` | Public 24-hour volume snapshot |
@@ -255,8 +239,8 @@ Do not infer SDK support merely because an edge route exists.
   `trading_fee` is a maker rebate), `OrderStatus`, `OrderUpdateType`,
   `CancelReason`
 - Positions/account: `PositionRow`, `PositionsSnapshot`,
-  `PositionsSnapshotSource`, `BalanceUpdate`, `AccountSummaryUpdate`,
-  `AccountSummary` (aliases `AccountMarginUpdate`, `AccountMarginSummary`),
+  `PositionsSnapshotSource`, `AccountSummaryUpdate`,
+  `AccountSummary`,
   `LeverageSettings`
 - Batch/MM: `MassQuoteLegInput`, `MassQuoteAck`, `BatchCancelAck`,
   `BatchModifyLegInput`, `BatchModifyAck`, `CountAck`, `TpslAck`

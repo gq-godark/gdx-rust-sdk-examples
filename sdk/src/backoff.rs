@@ -22,10 +22,6 @@ pub(crate) fn full_jitter_delay_from_unit(attempt: u32, unit: u64) -> Duration {
     Duration::from_millis(pick)
 }
 
-pub(crate) fn full_jitter_delay(attempt: u32) -> Duration {
-    full_jitter_delay_from_unit(attempt, random_u64())
-}
-
 /// Jitter, then raise the delay to `retry_after` when the server sent one.
 pub(crate) fn reconnect_delay(attempt: u32, retry_after: Duration, unit: u64) -> Duration {
     full_jitter_delay_from_unit(attempt, unit).max(retry_after)

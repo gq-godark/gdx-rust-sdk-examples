@@ -1,7 +1,7 @@
 //! GoDark Rust SDK — Quickstart Example
 //!
 //! Place one post-only limit sell at least 500 above the live mark, wait,
-//! then cancel that order. Quantity is 0.001. This sample does not place
+//! then cancel that order. Quantity is 0.01. This sample does not place
 //! MARKET, IOC, or non-post-only orders. If no live mark is available it
 //! exits before sending anything.
 //!

@@ -218,6 +218,29 @@ pub fn open_session(
     Ok(SealedSession::from_exported_keys(k_c2s, k_s2c))
 }
 
+/// Open one HPKE base ciphertext. Used for a sealed record's content key.
+pub fn open_base(
+    private_key: &[u8],
+    encapped_key: &[u8],
+    info: &[u8],
+    ciphertext: &[u8],
+    aad: &[u8],
+) -> Result<Vec<u8>, GodarkError> {
+    if private_key.len() != KEY_LEN || encapped_key.len() != ENCAPPED_KEY_LEN {
+        return Err(GodarkError::Encryption(
+            "viewing key and encapped key must be 32 bytes".into(),
+        ));
+    }
+    let sk = <Kem as KemTrait>::PrivateKey::from_bytes(private_key)
+        .map_err(|e| GodarkError::Encryption(format!("HPKE private key: {e}")))?;
+    let enc = <Kem as KemTrait>::EncappedKey::from_bytes(encapped_key)
+        .map_err(|e| GodarkError::Encryption(format!("HPKE encapped key: {e}")))?;
+    let mut ctx = setup_receiver::<AeadAlg, Kdf, Kem>(&OpModeR::Base, &sk, &enc, info)
+        .map_err(|e| GodarkError::Encryption(format!("HPKE setup_receiver: {e}")))?;
+    ctx.open(ciphertext, aad)
+        .map_err(|e| GodarkError::Encryption(format!("HPKE open: {e}")))
+}
+
 pub fn parse_pinned_static_public_key(hex_str: &str) -> Result<[u8; KEY_LEN], GodarkError> {
     let bytes = hex::decode(hex_str.trim())
         .map_err(|e| GodarkError::Config(format!("HPKE static public key must be hex: {e}")))?;
@@ -252,5 +275,70 @@ mod tests {
         let nonce2 = nonce_from_u64(2);
         let ct2 = server.seal_s2c(&nonce2, b"rh", b"ack").unwrap();
         assert_eq!(client.open_s2c(&nonce2, b"rh", &ct2).unwrap(), b"ack");
+    }
+
+    #[test]
+    fn open_base_roundtrip() {
+        let seq = StaticKeyPair::generate().unwrap();
+        let info = b"gdx-record/v1\0info";
+        let pk = <Kem as KemTrait>::PublicKey::from_bytes(seq.public_key()).unwrap();
+        let (enc, mut sender) =
+            setup_sender::<AeadAlg, Kdf, Kem>(&OpModeS::Base, &pk, info).unwrap();
+        let ct = sender
+            .seal(b"0123456789abcdef0123456789abcdef", b"aad")
+            .unwrap();
+        let enc = enc.to_bytes();
+        let pt = crate::open_base(&seq.private, &enc, info, &ct, b"aad").unwrap();
+        assert_eq!(pt, b"0123456789abcdef0123456789abcdef");
+
+        let mut tampered = ct.clone();
+        *tampered.last_mut().unwrap() ^= 1;
+        assert!(crate::open_base(&seq.private, &enc, info, &tampered, b"aad").is_err());
+    }
+    fn golden() -> serde_json::Value {
+        serde_json::from_str(include_str!("../tests/golden/vectors.json")).unwrap()
+    }
+
+    fn unhex(s: &serde_json::Value) -> Vec<u8> {
+        hex::decode(s.as_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn golden_vectors() {
+        let v = golden();
+        for c in v["nonce_from_u64"].as_array().unwrap() {
+            let n: u64 = c["counter"].as_str().unwrap().parse().unwrap();
+            assert_eq!(hex::encode(nonce_from_u64(n)), c["nonce"].as_str().unwrap());
+        }
+        let account = |x: &serde_json::Value| {
+            AccountId::from_bytes(unhex(x).try_into().expect("32-byte account"))
+        };
+        let c = &v["info_for_conn"];
+        let info = info_for_conn(account(&c["account"]), c["conn_id"].as_u64().unwrap());
+        assert_eq!(hex::encode(info), c["info"].as_str().unwrap());
+        let r = &v["info_for_rest_request"];
+        let info = info_for_rest_request(account(&r["account"]), r["request_id"].as_u64().unwrap());
+        assert_eq!(hex::encode(info), r["info"].as_str().unwrap());
+
+        let g = &v["aes_gcm"];
+        let s = SealedSession::from_exported_keys(
+            unhex(&g["k_c2s"]).try_into().unwrap(),
+            unhex(&g["k_s2c"]).try_into().unwrap(),
+        );
+        let nonce = nonce_from_u64(g["counter"].as_u64().unwrap());
+        let (aad, pt) = (unhex(&g["aad"]), unhex(&g["plaintext"]));
+        assert_eq!(
+            hex::encode(s.seal_c2s(&nonce, &aad, &pt).unwrap()),
+            g["c2s_ciphertext"].as_str().unwrap()
+        );
+        assert_eq!(
+            hex::encode(s.seal_s2c(&nonce, &aad, &pt).unwrap()),
+            g["s2c_ciphertext"].as_str().unwrap()
+        );
+        assert_eq!(
+            s.open_s2c(&nonce, &aad, &unhex(&g["s2c_ciphertext"]))
+                .unwrap(),
+            pt
+        );
     }
 }

@@ -14,14 +14,6 @@ pub struct InstrumentDecimals {
     pub quantity_decimals: u8,
 }
 
-impl InstrumentDecimals {
-    /// Permissive offline fallback when instruments cannot be loaded.
-    pub const FALLBACK: Self = Self {
-        price_decimals: 8,
-        quantity_decimals: 8,
-    };
-}
-
 /// Validate and normalize a non-negative human decimal string.
 ///
 /// Accepts optional leading `+`, a single `.` fractional separator, and no

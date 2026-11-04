@@ -24,11 +24,8 @@ serialized as a Solana-style base58 string.
   account in the login reply, then this value.
 - `GodarkRestClient::get_account()` returns an encrypted account-margin
   snapshot; it is not the identity accessor.
-- `GodarkRestClient::get_me()` is not available. `/api/v1/auth/me` requires a
-  browser session cookie, and this SDK does not send one. Use `account()`.
-
-The Rust API has no UUID-named identity alias. Protocol fields that retain
-settlement-specific legacy names are unchanged.
+- Use `account()` for the account you set at connect. There is no profile
+  route for API keys.
 
 ## Configuration
 
@@ -39,9 +36,7 @@ Optional overrides:
 
 - `GODARK_EDGE_URL` / `GDX_EDGE_URL`: WebSocket edge URL and REST fallback.
 - `GODARK_REST_URL` / `GDX_REST_URL`: explicit REST origin.
-- `GDX_HPKE_STATIC_PUBLIC_KEY`: 64-hex sequencer HPKE pin. Aliases:
-  `GDX_HPKE_STATIC_PUBKEY`, `GODARK_HPKE_STATIC_PUBLIC_KEY`,
-  `VITE_GDX_HPKE_STATIC_PUBKEY`.
+- `GDX_HPKE_STATIC_PUBLIC_KEY`: 64-hex sequencer HPKE pin. Also read: `GODARK_HPKE_STATIC_PUBLIC_KEY`.
 - `GODARK_ACCOUNT` / `GDX_ACCOUNT`: canonical account fallback.
 
 REST has baked Testnet and Devnet pins; Localnet REST requires an explicit pin.
@@ -82,16 +77,13 @@ Take each single-consumer receiver before `connect()`:
 - `take_order_receiver()`
 - `take_open_orders_snapshot_receiver()`
 - `take_positions_snapshot_receiver()`
-- `take_system_health_receiver()`
-- `take_balance_receiver()`
-- `take_account_margin_receiver()`
+- `take_account_summary_receiver()`
 - `take_leverage_settings_receiver()`
 - `take_funding_rate_receiver()`
 - `take_error_receiver()`
 - `take_reconnect_receiver()`
 
-`BalanceUpdate` is the collateral-balance stream. `AccountSummaryUpdate`
-(alias `AccountMarginUpdate`) contains the canonical `account` separately
+`AccountSummaryUpdate` contains the canonical `account` separately
 from its optional `AccountSummary`. A `null` summary means unknown, not zero.
 
 WebSocket commands:
@@ -108,9 +100,9 @@ Prices and sizes on place / modify / mass-quote / batch-modify / TP-SL are
 human **decimal strings only** (`&str` / `String`) — not `f64` / `f32` /
 integers. Invalid strings are rejected before sealing.
 `PlaceOrderOptions` includes `reduce_only`, `post_only`, `stp_mode`,
-`quote_notional` (decimal string), `peg_offset_bps`, `trigger_price`,
+`quote_notional` (decimal string), `peg_offset_bps`,
 `take_profit_price`, `stop_loss_price`, `slippage_bps`, and `client_order_id`.
-`slippage_bps` applies only to `MARKET` and `STOP_MARKET` (`None` uses the
+`slippage_bps` applies only to `MARKET` (`None` uses the
 venue limit). Peg (`peg_offset_bps`) is not post-only.
 
 A bot-generated client order id is sealed inside the encrypted place. The sequencer owns the live mapping. There is no `_register_coid`. Query by that id before retrying an unknown place, then cancel the venue order id. Disconnect does not cancel resting orders.
@@ -144,7 +136,7 @@ let mut client = GodarkRestClient::builder()
 
 client.connect().await?;
 println!("account={}", client.account().expect("account after connect"));
-let account_margin = client.get_account().await?;
+let account_summary = client.get_account().await?;
 ```
 
 Authentication and identity:
@@ -153,7 +145,6 @@ Authentication and identity:
   explicit account. It does not call `/auth/token`. `disconnect` drops the
   local session; there is no token to revoke.
 - `account()` — account supplied to the builder or `GODARK_ACCOUNT`
-- `get_me()` — returns an error. Browser session cookies are not implemented.
 
 Encrypted REST methods:
 
@@ -162,7 +153,7 @@ Encrypted REST methods:
 | `place_order(...)` | Place; optional client order id is not registered |
 | `cancel_order(...)` | Cancel by server order id |
 | `cancel_order_by_client_id(...)` | Resolve client id, then cancel |
-| `modify_order(...)` | Modify price, quantity, and/or trigger |
+| `modify_order(...)` | Modify price and/or quantity |
 | `update_leverage(...)` | Update per-symbol leverage |
 | `get_open_orders()` | Typed `OpenOrdersSnapshot` |
 | `get_positions()` | Typed `PositionsSnapshot` |
@@ -175,9 +166,8 @@ REST reads:
 
 - `get_order(order_id)` and `get_order_by_client_id(client_id)` return the owner's encrypted private order row.
 - `await_terminal_status(...)` polls until filled, cancelled, or rejected.
-- `get_leverage()` reports that the current edge has no leverage-read route
-  (`GET /api/v1/leverage` is 405). Use encrypted `update_leverage()` and the
-  WebSocket leverage stream.
+- Read leverage from the WebSocket leverage stream; `update_leverage()` sets it
+  (encrypted `POST /api/v1/leverage`).
 - `get_funding_rates()`, `get_open_interest()`, and `get_volume()` return
   public `serde_json::Value` snapshots.
 
@@ -206,9 +196,8 @@ Do not infer SDK support merely because an edge route exists.
   `realized_pnl` are absent until the venue sends them; a negative
   `trading_fee` is a maker rebate), `OrderStatus`, `OrderUpdateType`,
   `CancelReason`
-- Positions/account: `PositionRow`, `PositionsSnapshot`, `BalanceUpdate`,
-  `AccountSummaryUpdate`, `AccountSummary` (aliases `AccountMarginUpdate`,
-  `AccountMarginSummary`), `LeverageSettings`
+- Positions/account: `PositionRow`, `PositionsSnapshot`,
+  `AccountSummaryUpdate`, `AccountSummary`, `LeverageSettings`
 - Batch/MM: `MassQuoteLegInput`, `MassQuoteAck`, `BatchCancelAck`,
   `BatchModifyLegInput`, `BatchModifyAck`, `CountAck`, `TpslAck`
 - Enums: `Side`, `OrderType`, `TimeInForce`, `StpMode`

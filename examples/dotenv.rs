@@ -11,8 +11,8 @@
 //! pattern for sharing tiny utilities across sample programs without making a
 //! workspace.
 //!
-//! `load_dotenv()` snapshots the real process environment, then defers to
-//! `dotenvy` so OS values are not overwritten. `env_first` then prefers OS
+//! `load_dotenv()` snapshots the real process environment, then parses `.env`
+//! itself so OS values are not overwritten. `env_first` then prefers OS
 //! `GODARK_*` / `GDX_*` before the same names from `.env`.
 //!
 //! `print_order_error()` formats `godark::GodarkError::Order` so the symbolic

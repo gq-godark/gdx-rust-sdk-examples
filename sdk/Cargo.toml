@@ -6,10 +6,24 @@ description = "Rust SDK for GoDark DEX — encrypted trading over WebSocket"
 readme = "README.md"
 documentation = "https://docs.rs/godark"
 license = "MIT"
-repository = "https://github.com/gq-godark/gdx-sdk"
+homepage = "https://godarkdex.com"
 authors = ["GoDark"]
 keywords = ["godark", "dex", "trading", "websocket", "crypto"]
 categories = ["api-bindings", "cryptography"]
+
+# Allowlist what reaches crates.io. Without this, cargo packages everything
+# not gitignored, which published scripts/run_e2e.sh in 0.2.0.
+# crates.io files cannot be withdrawn, only yanked, so 0.2.0 stays as it is.
+#
+# shared/symbols.json is NOT optional: src/instruments.rs embeds it with
+# include_str!, so dropping it from the package breaks the consumer build.
+include = [
+    "/src",
+    "/shared/symbols.json",
+    "/build.rs",
+    "/README.md",
+    "/CHANGELOG.md",
+]
 # Pre-generated protobuf bindings are committed under `src/generated/`, so
 # this bundled copy of `godark` does NOT regenerate them at build time -
 # consumers do not need `protoc` or `prost-build`. Ship only the library
@@ -46,3 +60,4 @@ ed25519-dalek = { version = "2", features = ["pem"] }
 tracing = "0.1"
 thiserror = "2"
 bs58 = "0.5.1"
+bech32 = "0.11"

@@ -121,8 +121,7 @@ fn normalize_inbound_value(val: &Value) -> Value {
                 serde_json::json!({ "type": "ack", "success": true })
             }
         }
-        "order.place" | "order.cancel" | "order.modify" | "order.mass_quote"
-        | "order.batch_cancel" | "order.batch_modify" | "order.encrypted" => {
+        "order.encrypted" => {
             // Edge replies to a binary encrypted order with op order.encrypted.
             // id is the decimal header correlation when data omits it.
             let wire_id = val.get("id").and_then(|v| v.as_str()).unwrap_or("");
@@ -154,68 +153,27 @@ fn normalize_inbound_value(val: &Value) -> Value {
                 }
                 err
             } else if let Some(d) = data_obj {
-                if d.get("message_type").is_some()
-                    && (d.contains_key("ciphertext") || d.contains_key("encrypted_body"))
-                {
-                    serde_json::json!({
-                        "type": "encrypted_push",
-                        "message_type": d.get("message_type"),
-                        "encrypted_body": d
-                            .get("ciphertext")
-                            .or_else(|| d.get("encrypted_body"))
-                            .cloned()
-                            .unwrap_or(Value::Null),
-                        "nonce": d.get("nonce").cloned().unwrap_or(Value::from(0u64)),
-                        "fencing_epoch": d.get("fencing_epoch").cloned().unwrap_or(Value::from(0u64)),
-                        "correlation_id": d.get("correlation_id").cloned().unwrap_or(Value::Null),
-                        "session_seq": d.get("session_seq").cloned().unwrap_or(Value::Null),
-                        "conn_id": d.get("conn_id").cloned().unwrap_or(Value::Null),
-                    })
-                } else {
-                    {
-                        let mut ack = serde_json::json!({
-                            "type": "ack",
-                            "success": d.get("success").cloned().unwrap_or(Value::Bool(true)),
-                            "order_id": d.get("order_id"),
-                            "sequence": d.get("sequence"),
-                            "error": d.get("error"),
-                            "error_code": d.get("error_code")
-                        });
-                        if let Some(correlation) = correlation.clone() {
-                            ack["correlation_id"] = correlation;
-                        }
-                        ack
-                    }
+                let mut ack = serde_json::json!({
+                    "type": "ack",
+                    // A cleartext reply only ever refuses a command.
+                    "success": d.get("success").cloned().unwrap_or(Value::Bool(false)),
+                    "order_id": d.get("order_id"),
+                    "sequence": d.get("sequence"),
+                    "error": d.get("error"),
+                    "error_code": d.get("error_code")
+                });
+                if let Some(correlation) = correlation {
+                    ack["correlation_id"] = correlation;
                 }
+                ack
             } else {
                 serde_json::json!({ "type": "error", "message": "invalid order response" })
             }
         }
         _ => {
             if let Some(d) = data.and_then(|v| v.as_object()) {
-                if d.get("event").and_then(|v| v.as_str()) == Some("rekey_required") {
-                    return serde_json::json!({
-                        "type": "rekey_required",
-                        "session_id": d.get("session_id")
-                    });
-                }
-                if d.get("message_type").is_some()
-                    && (d.contains_key("ciphertext") || d.contains_key("encrypted_body"))
-                {
-                    return serde_json::json!({
-                        "type": "encrypted_push",
-                        "message_type": d.get("message_type"),
-                        "encrypted_body": d
-                            .get("ciphertext")
-                            .or_else(|| d.get("encrypted_body"))
-                            .cloned()
-                            .unwrap_or(Value::Null),
-                        "nonce": d.get("nonce").cloned().unwrap_or(Value::from(0u64)),
-                        "fencing_epoch": d.get("fencing_epoch").cloned().unwrap_or(Value::from(0u64)),
-                        "correlation_id": d.get("correlation_id").cloned().unwrap_or(Value::Null),
-                        "session_seq": d.get("session_seq").cloned().unwrap_or(Value::Null),
-                        "conn_id": d.get("conn_id").cloned().unwrap_or(Value::Null),
-                    });
+                if d.get("event").and_then(|v| v.as_str()) == Some("session_invalidated") {
+                    return serde_json::json!({ "type": "session_invalidated" });
                 }
             }
             val.clone()
@@ -223,20 +181,9 @@ fn normalize_inbound_value(val: &Value) -> Value {
     }
 }
 
-/// Non-zero correlation on a normalized ack or error. Decimal or 32-char hex.
+/// Non-zero correlation on a normalized ack or error (decimal string).
 fn reply_correlation(val: &Value) -> Option<u128> {
-    let raw = val.get("correlation_id")?;
-    let parsed = if let Some(n) = raw.as_u64() {
-        u128::from(n)
-    } else {
-        let text = raw.as_str()?.trim();
-        if text.len() == 32 && text.chars().all(|c| c.is_ascii_hexdigit()) {
-            u128::from_str_radix(text, 16).ok()?
-        } else {
-            text.parse().ok()?
-        }
-    };
-    (parsed != 0).then_some(parsed)
+    wire::parse_correlation_text(val.get("correlation_id")?).filter(|c| *c != 0)
 }
 
 /// Reply to an edge `{"op":"ping","id":..}` with `{"op":"pong","id":<same id>}`.
@@ -258,14 +205,10 @@ fn edge_ping_reply(val: &Value) -> Option<Message> {
 #[derive(Debug)]
 pub enum TransportEvent {
     AuthResult(Value),
-    RekeyRequired(Value),
-    OrderUpdate(Value),
-    /// Cleartext `open_orders_snapshot` (orders-channel hydrate and later replaces).
-    OpenOrdersSnapshot(Value),
+    /// The edge dropped this connection's HPKE session (sequencer failover).
+    SessionInvalidated(Value),
     /// Cleartext `account_update` (quote risk + inventory).
     AccountUpdate(Value),
-    /// Cleartext `system_health` / `health_report`.
-    SystemHealth(Value),
     EncryptedPush(Value),
     /// JSON ack or error that carries a correlation id. The client completes
     /// the matching encrypted-command waiter and leaves the single command slot.
@@ -556,15 +499,6 @@ impl EdgeTransport {
         self.authenticate_payload(payload).await
     }
 
-    pub async fn authenticate(&self, token: &str) -> Result<Value, GodarkError> {
-        let payload = serde_json::json!({
-            "id": Uuid::new_v4().to_string(),
-            "op": "login",
-            "args": { "token": token }
-        });
-        self.authenticate_payload(payload).await
-    }
-
     async fn authenticate_payload(&self, payload: Value) -> Result<Value, GodarkError> {
         let (tx, rx) = oneshot::channel();
         let cmd = PendingCommand { tx };
@@ -667,10 +601,13 @@ impl EdgeTransport {
                                     }
                                 }
                                 Ok(DecodedBinary::EncryptedPush(push)) => {
-                                    if let Some(val) = wire::encrypted_push_to_json(&push) {
-                                        let _ = event_tx
-                                            .send(TransportEvent::EncryptedPush(val))
-                                            .await;
+                                    match wire::encrypted_push_to_json(&push) {
+                                        Ok(val) => {
+                                            let _ = event_tx
+                                                .send(TransportEvent::EncryptedPush(val))
+                                                .await;
+                                        }
+                                        Err(e) => tracing::warn!("encrypted_push refused: {e}"),
                                     }
                                 }
                                 Ok(DecodedBinary::Ignored)
@@ -741,52 +678,15 @@ impl EdgeTransport {
                     let _ = event_tx.send(TransportEvent::AuthResult(val.clone())).await;
                 }
             }
-            "rekey_required" => {
+            // The edge's sequencer link moved; this connection's HPKE session is gone.
+            "session_invalidated" => {
                 let _ = event_tx
-                    .send(TransportEvent::RekeyRequired(val.clone()))
-                    .await;
-            }
-            "order_update" => {
-                let _ = event_tx
-                    .send(TransportEvent::OrderUpdate(val.clone()))
-                    .await;
-            }
-            // Edge auto-fetches open orders on `orders` subscribe and pushes a
-            // cleartext snapshot. Deliver the snapshot itself, and also fan rows
-            // as order_update-shaped events so callers can cancel resting inventory.
-            "open_orders_snapshot" => {
-                let _ = event_tx
-                    .send(TransportEvent::OpenOrdersSnapshot(val.clone()))
-                    .await;
-                if let Some(rows) = val.get("rows").and_then(|r| r.as_array()) {
-                    for row in rows {
-                        let mut update = row.clone();
-                        if let Some(obj) = update.as_object_mut() {
-                            obj.entry("type".to_string())
-                                .or_insert_with(|| Value::String("order_update".into()));
-                            obj.entry("message_type".to_string())
-                                .or_insert_with(|| Value::String("OPEN".into()));
-                        }
-                        let _ = event_tx.send(TransportEvent::OrderUpdate(update)).await;
-                    }
-                }
-            }
-            "encrypted_push" => {
-                // Always decrypt on the client event loop in WebSocket arrival
-                // order (web parity). Command waiters are correlation-keyed and
-                // resolved after decrypt — do not divert acks around that path.
-                let _ = event_tx
-                    .send(TransportEvent::EncryptedPush(val.clone()))
+                    .send(TransportEvent::SessionInvalidated(val.clone()))
                     .await;
             }
             "account_update" => {
                 let _ = event_tx
                     .send(TransportEvent::AccountUpdate(val.clone()))
-                    .await;
-            }
-            "system_health" | "health_report" => {
-                let _ = event_tx
-                    .send(TransportEvent::SystemHealth(val.clone()))
                     .await;
             }
             "funding_rate_snapshot" | "volume_snapshot" | "open_interest_snapshot" => {
@@ -943,10 +843,10 @@ mod tests {
     }
 
     #[test]
-    fn test_docs_encrypted_batch_preserves_response_aad_fields() {
+    fn test_json_sealed_looking_reply_is_a_refusal() {
         let normalized = normalize_inbound_value(&json!({
             "id": "request-1",
-            "op": "order.mass_quote",
+            "op": "order.encrypted",
             "code": 0,
             "data": {
                 "message_type": "mass_quote_ack",
@@ -957,19 +857,15 @@ mod tests {
                 "session_seq": 42
             }
         }));
-        assert_eq!(normalized["type"], "encrypted_push");
-        assert_eq!(
-            normalized["correlation_id"],
-            "1339673755198158349044581307228491536"
-        );
-        assert_eq!(normalized["session_seq"], 42);
+        assert_eq!(normalized["type"], "ack");
+        assert_eq!(normalized["success"], false);
     }
 
     #[test]
     fn test_docs_batch_error_is_normalized() {
         let normalized = normalize_inbound_value(&json!({
             "id": "request-1",
-            "op": "order.mass_quote",
+            "op": "order.encrypted",
             "code": 503,
             "message": "system temporarily unavailable, retry",
             "data": {}
@@ -1031,13 +927,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_dispatch_rekey_required_sends_event() {
+    async fn test_dispatch_session_invalidated_sends_event() {
         let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(16);
         let mut pending_cmd = None;
         let mut pending_session = None;
         let pending_sub = make_sub_slot(None);
 
-        let val = json!({"type":"rekey_required"});
+        let val = json!({"type":"session_invalidated"});
         EdgeTransport::dispatch(
             &val,
             &event_tx,
@@ -1048,13 +944,13 @@ mod tests {
         .await;
 
         match event_rx.recv().await {
-            Some(TransportEvent::RekeyRequired(v)) => assert_eq!(v, val),
-            other => panic!("expected RekeyRequired, got {other:?}"),
+            Some(TransportEvent::SessionInvalidated(v)) => assert_eq!(v, val),
+            other => panic!("expected SessionInvalidated, got {other:?}"),
         }
     }
 
     #[tokio::test]
-    async fn test_dispatch_order_update_sends_event() {
+    async fn test_dispatch_ignores_plaintext_order_update() {
         let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(16);
         let mut pending_cmd = None;
         let mut pending_session = None;
@@ -1070,33 +966,8 @@ mod tests {
         )
         .await;
 
-        match event_rx.recv().await {
-            Some(TransportEvent::OrderUpdate(v)) => assert_eq!(v, val),
-            other => panic!("expected OrderUpdate, got {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn test_dispatch_encrypted_push_sends_event() {
-        let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(16);
-        let mut pending_cmd = None;
-        let mut pending_session = None;
-        let pending_sub = make_sub_slot(None);
-
-        let val = json!({"type":"encrypted_push","ciphertext":"deadbeef"});
-        EdgeTransport::dispatch(
-            &val,
-            &event_tx,
-            &mut pending_cmd,
-            &mut pending_session,
-            &pending_sub,
-        )
-        .await;
-
-        match event_rx.recv().await {
-            Some(TransportEvent::EncryptedPush(v)) => assert_eq!(v, val),
-            other => panic!("expected EncryptedPush, got {other:?}"),
-        }
+        // Order updates arrive encrypted; a plaintext one is not surfaced.
+        assert!(event_rx.try_recv().is_err());
     }
 
     #[tokio::test]
@@ -1292,62 +1163,6 @@ mod tests {
             Some("subscribe")
         );
         assert!(ack_n.get("type").is_none());
-    }
-
-    #[tokio::test]
-    async fn test_dispatch_encrypted_push_ack_resolves_command() {
-        let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(16);
-        let (cmd_tx, cmd_rx) = tokio::sync::oneshot::channel();
-        let mut pending_cmd = Some(PendingCommand { tx: cmd_tx });
-        let mut pending_session = None;
-        let pending_sub = make_sub_slot(None);
-
-        let val =
-            json!({"type":"encrypted_push","message_type":"ack","encrypted_body":"abc","nonce":1});
-        EdgeTransport::dispatch(
-            &val,
-            &event_tx,
-            &mut pending_cmd,
-            &mut pending_session,
-            &pending_sub,
-        )
-        .await;
-
-        // Encrypted acks go to the event loop for ordered HPKE decrypt; the
-        // transport pending_cmd slot is intentionally left for cleartext paths.
-        match event_rx.recv().await {
-            Some(TransportEvent::EncryptedPush(msg)) => assert_eq!(msg, val),
-            other => panic!("expected EncryptedPush, got {other:?}"),
-        }
-        assert!(
-            pending_cmd.is_some(),
-            "encrypted ack must not take pending_cmd"
-        );
-        drop(cmd_rx);
-    }
-
-    #[tokio::test]
-    async fn test_dispatch_encrypted_push_non_ack_sends_event() {
-        let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(16);
-        let mut pending_cmd = None;
-        let mut pending_session = None;
-        let pending_sub = make_sub_slot(None);
-
-        let val =
-            json!({"type":"encrypted_push","message_type":"order_update","encrypted_body":"xyz"});
-        EdgeTransport::dispatch(
-            &val,
-            &event_tx,
-            &mut pending_cmd,
-            &mut pending_session,
-            &pending_sub,
-        )
-        .await;
-
-        match event_rx.recv().await {
-            Some(TransportEvent::EncryptedPush(v)) => assert_eq!(v, val),
-            other => panic!("expected EncryptedPush event, got {other:?}"),
-        }
     }
 
     // Regression test for the gdx-rust-sdk subscribe race fixed alongside

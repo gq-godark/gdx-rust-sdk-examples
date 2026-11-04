@@ -1,6 +1,6 @@
 //! REST-only trader demo — auth, snapshots, then one post-only limit.
 //!
-//! Places a post-only BUY at least 500 below the live mark, size 0.001,
+//! Places a post-only BUY at least 500 below the live mark, size 0.01,
 //! modifies it further away, waits, and cancels that order id. No MARKET,
 //! IOC, or non-post-only order. Exits before sending if no mark is available.
 //!
@@ -14,6 +14,8 @@ use godark::{OrderType, Side, TimeInForce};
 mod dotenv;
 #[path = "live_mark.rs"]
 mod live_mark;
+#[path = "trade_safety.rs"]
+mod trade_safety;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -83,7 +85,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             live_mark::SYMBOL,
             Some(modify_price.as_str()),
             None,
-            None,
         )
         .await?;
     if !modify.success {
@@ -101,6 +102,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(format!("cancel rejected: {:?}", cancel.error.or(cancel.error_code)).into());
     }
     println!("cancelled success={}", cancel.success);
+    let open_after = live_mark::open_order_ids(&mut client).await?;
+    trade_safety::assert_order_absent(&open_after, &ack.order_id)?;
 
     live_mark::flatten_small_positions(&mut client, mark).await?;
     live_mark::assert_no_new_orders_or_positions(&mut client, &before_ids, &[ack.order_id]).await?;

@@ -14,7 +14,7 @@ use godark::{
 
 pub const SYMBOL: &str = "BTC-USDC-PERP";
 pub const BTC_SYMBOL_ID: u64 = 1;
-/// Sample size cap: at most 0.001, at most 4 decimal places.
+/// Sample size: 0.01, at most 4 decimal places.
 pub const QTY: &str = "0.01";
 const OFFSET: u64 = 500;
 
@@ -280,6 +280,12 @@ pub async fn flatten_small_positions(
                 buy_limit(mark).ok_or("mark too small to flatten a long")?,
             ),
             Side::Sell => (Side::Buy, sell_limit(mark)),
+            Side::Unspecified => {
+                return Err(format!(
+                    "position on symbol {} has an unknown side",
+                    row.symbol_id
+                ))
+            }
         };
         println!(
             "flatten reduce-only {:?} qty={qty} @ {price} (position was {:?} {})",

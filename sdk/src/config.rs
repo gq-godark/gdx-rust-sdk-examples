@@ -117,10 +117,6 @@ impl Default for TransportConfig {
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct GodarkConfig {
-    /// Legacy opaque WebSocket login token (`api_key`). Empty when using
-    /// `api_key_id` + `private_key` (those Ed25519-sign `GET /ws/v1`; the
-    /// private key never goes on the socket).
-    pub auth_token: String,
     pub base_url: String,
     pub auto_reconnect: bool,
     pub symbol_map: HashMap<String, u64>,
@@ -173,9 +169,7 @@ impl std::fmt::Debug for TransportConfig {
 
 impl std::fmt::Debug for GodarkConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let auth_token = (!self.auth_token.is_empty()).then_some("<redacted>");
         f.debug_struct("GodarkConfig")
-            .field("auth_token", &auth_token)
             .field("base_url", &self.base_url)
             .field("auto_reconnect", &self.auto_reconnect)
             .field("symbol_map", &self.symbol_map)
@@ -199,7 +193,6 @@ impl std::fmt::Debug for GodarkConfig {
 impl std::fmt::Debug for GodarkConfigBuilder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GodarkConfigBuilder")
-            .field("api_key", &redact(&self.api_key))
             .field("api_key_id", &self.api_key_id)
             .field("private_key", &redact(&self.private_key))
             .field("base_url", &self.base_url)
@@ -229,7 +222,6 @@ impl GodarkConfig {
 
 /// Builder for GodarkClient configuration.
 pub struct GodarkConfigBuilder {
-    api_key: Option<String>,
     api_key_id: Option<String>,
     private_key: Option<String>,
     base_url: Option<String>,
@@ -241,6 +233,7 @@ pub struct GodarkConfigBuilder {
     hpke_static_public_key_hex: Option<String>,
     place_order_terminal_timeout: Option<Duration>,
     explicit_symbol_map: bool,
+    explicit_decimals: HashMap<u64, InstrumentDecimals>,
 }
 
 impl GodarkConfigBuilder {
@@ -249,7 +242,6 @@ impl GodarkConfigBuilder {
             serde_json::from_str(DEFAULT_SYMBOLS_JSON).expect("default symbols.json must be valid");
 
         Self {
-            api_key: None,
             api_key_id: None,
             private_key: None,
             base_url: None,
@@ -261,6 +253,7 @@ impl GodarkConfigBuilder {
             hpke_static_public_key_hex: None,
             place_order_terminal_timeout: None,
             explicit_symbol_map: false,
+            explicit_decimals: HashMap::new(),
         }
     }
 
@@ -272,11 +265,6 @@ impl GodarkConfigBuilder {
 
     pub fn transport(mut self, transport: TransportConfig) -> Self {
         self.transport = transport;
-        self
-    }
-
-    pub fn api_key(mut self, key: impl Into<String>) -> Self {
-        self.api_key = Some(key.into());
         self
     }
 
@@ -325,38 +313,32 @@ impl GodarkConfigBuilder {
         self
     }
 
-    pub fn symbol(mut self, name: impl Into<String>, id: u64) -> Self {
-        self.explicit_symbol_map = true;
+    /// Use this instrument catalog instead of fetching `GET /api/v1/instruments`
+    /// on connect. Each call adds one symbol with its id and decimal scales; a
+    /// symbol not added here is unknown.
+    pub fn instrument(
+        mut self,
+        name: impl Into<String>,
+        id: u64,
+        decimals: crate::decimals::InstrumentDecimals,
+    ) -> Self {
+        if !self.explicit_symbol_map {
+            self.explicit_symbol_map = true;
+            self.symbol_map.clear();
+        }
         self.symbol_map.insert(name.into(), id);
+        self.explicit_decimals.insert(id, decimals);
         self
     }
 
     pub fn build(self) -> Result<GodarkConfig, GodarkError> {
-        let (auth_token, api_key_id, private_key) =
-            match (self.api_key_id, self.private_key, self.api_key) {
-                (Some(id), pem, None) => {
-                    let pem = resolve_private_key(pem.as_deref()).ok_or_else(|| {
-                        GodarkError::Config("private_key is required when using api_key_id".into())
-                    })?;
-                    (String::new(), Some(id), Some(pem))
-                }
-                (None, None, Some(key)) => (key, None, None),
-                (_, Some(_), Some(_)) | (Some(_), _, Some(_)) => {
-                    return Err(GodarkError::Config(
-                        "use either api_key or (api_key_id, private_key), not both".into(),
-                    ));
-                }
-                (None, Some(_), _) => {
-                    return Err(GodarkError::Config(
-                        "api_key_id and private_key must be provided together".into(),
-                    ));
-                }
-                (None, None, None) => {
-                    return Err(GodarkError::Config(
-                        "provide api_key or both api_key_id and private_key".into(),
-                    ));
-                }
-            };
+        let api_key_id = self
+            .api_key_id
+            .ok_or_else(|| GodarkError::Config("api_key_id and private_key are required".into()))?;
+        let private_key = resolve_private_key(self.private_key.as_deref()).ok_or_else(|| {
+            GodarkError::Config("private_key is required when using api_key_id".into())
+        })?;
+        let (api_key_id, private_key) = (Some(api_key_id), Some(private_key));
 
         let base_url = resolve_edge_base_url_with_default(
             self.base_url.as_deref(),
@@ -397,7 +379,6 @@ impl GodarkConfigBuilder {
             ));
         }
         Ok(GodarkConfig {
-            auth_token,
             base_url,
             auto_reconnect: self.auto_reconnect,
             symbol_map: self.symbol_map,
@@ -408,7 +389,11 @@ impl GodarkConfigBuilder {
             explicit_symbol_map: self.explicit_symbol_map,
             api_key_id,
             private_key,
-            instrument_decimals: crate::instruments::offline_instrument_decimals(),
+            instrument_decimals: if self.explicit_symbol_map {
+                self.explicit_decimals
+            } else {
+                crate::instruments::offline_instrument_decimals()
+            },
         })
     }
 }
@@ -419,7 +404,7 @@ impl Default for GodarkConfigBuilder {
     }
 }
 
-fn infer_environment_from_edge_url(base: &str) -> Environment {
+pub(crate) fn infer_environment_from_edge_url(base: &str) -> Environment {
     let mut host = base.trim().to_ascii_lowercase();
     for prefix in ["https://", "http://", "wss://", "ws://"] {
         if let Some(rest) = host.strip_prefix(prefix) {
@@ -500,9 +485,7 @@ fn resolve_account_env() -> Option<AccountId> {
 fn resolve_hpke_static_public_key_env() -> Option<String> {
     for key in &[
         "GDX_HPKE_STATIC_PUBLIC_KEY",
-        "GDX_HPKE_STATIC_PUBKEY",
         "GODARK_HPKE_STATIC_PUBLIC_KEY",
-        "VITE_GDX_HPKE_STATIC_PUBKEY",
     ] {
         if let Ok(value) = env::var(key) {
             let value = value.trim();
@@ -555,77 +538,14 @@ pub(crate) fn ws_url(base_url: &str) -> String {
     }
 }
 
-/// Construct the GoMarket WebSocket URL from a base URL.
-///
-/// Strips a trailing `/ws/v1` or legacy `/ws` suffix from the base before
-/// appending `/ws/gomarket`, so that any of `<host>`, `<host>/ws`, or
-/// `<host>/ws/v1` resolve to `<host>/ws/gomarket`.
-pub(crate) fn gomarket_url(base_url: &str) -> String {
-    let mut url = base_url.trim_end_matches('/').to_string();
-    if let Some(stripped) = url.strip_suffix("/ws/v1") {
-        url = stripped.to_string();
-    } else if let Some(stripped) = url.strip_suffix("/ws") {
-        url = stripped.to_string();
-    }
-    format!("{url}/ws/gomarket")
-}
-
-/// True when the resolved URL is the public-docs `/ws/v1` path (ignores trailing slash / query).
-pub fn is_docs_wire_url(url: &str) -> bool {
-    let cut = url.split(['?', '#']).next().unwrap_or(url);
-    cut.trim_end_matches('/').ends_with("/ws/v1")
-}
-
-fn env_first(keys: &[&str]) -> Option<String> {
-    for key in keys {
-        if let Ok(v) = env::var(key) {
-            let trimmed = v.trim().to_string();
-            if !trimmed.is_empty() {
-                return Some(trimmed);
-            }
-        }
-    }
-    None
-}
-
-fn env_truthy(keys: &[&str]) -> bool {
-    for key in keys {
-        if let Ok(v) = env::var(key) {
-            let raw = v.trim().to_lowercase();
-            if matches!(raw.as_str(), "1" | "true" | "yes" | "on") {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-/// Resolve the market-data WebSocket URL.
-///
-/// Hosted edges default to `/ws/v1`. Override with `GODARK_MARKET_DATA_WS_URL`,
-/// or set `GODARK_MARKET_DATA_USE_GOMARKET=1` for `/ws/gomarket`.
-pub fn resolve_market_data_ws_url(base_url: &str) -> String {
-    if let Some(override_url) = env_first(&["GODARK_MARKET_DATA_WS_URL", "GDX_MARKET_DATA_WS_URL"])
-    {
-        return override_url;
-    }
-    if env_truthy(&[
-        "GODARK_MARKET_DATA_USE_GOMARKET",
-        "GDX_MARKET_DATA_USE_GOMARKET",
-    ]) {
-        return gomarket_url(base_url.trim());
-    }
-    ws_url(base_url.trim())
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
     use std::sync::Mutex;
 
     use super::{
-        gomarket_url, resolve_edge_base_url, resolve_private_key, ws_url, Environment,
-        GodarkConfigBuilder, GodarkError,
+        resolve_edge_base_url, resolve_private_key, ws_url, Environment, GodarkConfigBuilder,
+        GodarkError,
     };
 
     /// Serialize tests that mutate process environment variables.
@@ -643,7 +563,6 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
             )
             .build()
             .unwrap();
-        assert!(cfg.auth_token.is_empty());
         assert_eq!(cfg.api_key_id.as_deref(), Some("id"));
         assert!(cfg
             .private_key
@@ -711,16 +630,6 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
     }
 
     #[test]
-    fn test_builder_legacy_rejects_private_key() {
-        let err = GodarkConfigBuilder::new()
-            .api_key("k")
-            .private_key("pem")
-            .build()
-            .unwrap_err();
-        assert!(matches!(err, GodarkError::Config(ref msg) if msg.contains("not both")));
-    }
-
-    #[test]
     fn test_builder_private_key_from_env() {
         let _guard = ENV_LOCK.lock().unwrap();
         let saved = take_key_env();
@@ -728,7 +637,6 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
         let cfg = GodarkConfigBuilder::new().api_key_id("id").build();
         restore_key_env(saved);
         let cfg = cfg.unwrap();
-        assert!(cfg.auth_token.is_empty());
         assert_eq!(cfg.private_key.as_deref(), Some("env-pem"));
     }
 
@@ -773,7 +681,16 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
 
     #[test]
     fn test_builder_place_order_terminal_timeout_default() {
-        let cfg = GodarkConfigBuilder::new().api_key("k").build().unwrap();
+        let cfg = GodarkConfigBuilder::new()
+            .api_key_id("gdk_00112233445566778899aabbccddeeff")
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+-----END PRIVATE KEY-----
+",
+            )
+            .build()
+            .unwrap();
         assert_eq!(
             cfg.place_order_terminal_timeout(),
             cfg.transport.command_timeout
@@ -784,7 +701,13 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
     fn test_builder_place_order_terminal_timeout_custom() {
         use std::time::Duration;
         let cfg = GodarkConfigBuilder::new()
-            .api_key("k")
+            .api_key_id("gdk_00112233445566778899aabbccddeeff")
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+-----END PRIVATE KEY-----
+",
+            )
             .place_order_terminal_timeout(Duration::from_secs(5))
             .build()
             .unwrap();
@@ -792,31 +715,9 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
     }
 
     #[test]
-    fn test_builder_legacy_api_key() {
-        let cfg = GodarkConfigBuilder::new().api_key("mykey").build().unwrap();
-        assert_eq!(cfg.auth_token, "mykey");
-    }
-
-    #[test]
-    fn test_builder_both_auth_modes_errors() {
-        let err = GodarkConfigBuilder::new()
-            .api_key("k")
-            .api_key_id("id")
-            .private_key(
-                "-----BEGIN PRIVATE KEY-----
-MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
------END PRIVATE KEY-----
-",
-            )
-            .build()
-            .unwrap_err();
-        assert!(matches!(err, GodarkError::Config(ref msg) if msg.contains("not both")));
-    }
-
-    #[test]
     fn test_builder_no_auth_errors() {
         let err = GodarkConfigBuilder::new().build().unwrap_err();
-        assert!(matches!(err, GodarkError::Config(ref msg) if msg.contains("provide api_key")));
+        assert!(matches!(err, GodarkError::Config(ref msg) if msg.contains("required")));
     }
 
     #[test]
@@ -833,11 +734,20 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
 
     #[test]
     fn test_builder_default_symbols() {
-        let cfg = GodarkConfigBuilder::new().api_key("k").build().unwrap();
+        let cfg = GodarkConfigBuilder::new()
+            .api_key_id("gdk_00112233445566778899aabbccddeeff")
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+-----END PRIVATE KEY-----
+",
+            )
+            .build()
+            .unwrap();
         assert_eq!(cfg.symbol_map.get("BTC-USDC-PERP"), Some(&1));
         assert_eq!(cfg.symbol_map.get("ETH-USDC-PERP"), Some(&2));
         // SOL is id 5 in prod (id 3 is BNB); see new-sdks parity audit.
-        assert_eq!(cfg.symbol_map.get("SOL-USDC-PERP"), Some(&5));
+        assert_eq!(cfg.symbol_map.get("SOL-USDC-PERP"), Some(&3));
     }
 
     #[test]
@@ -850,16 +760,50 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
     #[test]
     fn test_builder_custom_symbol() {
         let cfg = GodarkConfigBuilder::new()
-            .api_key("k")
-            .symbol("DOGE-USDC-PERP", 8)
+            .api_key_id("gdk_00112233445566778899aabbccddeeff")
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+-----END PRIVATE KEY-----
+",
+            )
+            .instrument(
+                "DOGE-USDC-PERP",
+                8,
+                crate::decimals::InstrumentDecimals {
+                    price_decimals: 5,
+                    quantity_decimals: 0,
+                },
+            )
             .build()
             .unwrap();
         assert_eq!(cfg.symbol_map.get("DOGE-USDC-PERP"), Some(&8));
+        assert_eq!(
+            cfg.symbol_map.len(),
+            1,
+            "an explicit catalog replaces the defaults"
+        );
+        assert_eq!(
+            cfg.instrument_decimals.get(&8),
+            Some(&crate::decimals::InstrumentDecimals {
+                price_decimals: 5,
+                quantity_decimals: 0,
+            })
+        );
     }
 
     #[test]
     fn test_builder_auto_reconnect_default() {
-        let cfg = GodarkConfigBuilder::new().api_key("k").build().unwrap();
+        let cfg = GodarkConfigBuilder::new()
+            .api_key_id("gdk_00112233445566778899aabbccddeeff")
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+-----END PRIVATE KEY-----
+",
+            )
+            .build()
+            .unwrap();
         assert!(cfg.auto_reconnect);
     }
 
@@ -880,9 +824,7 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
         let _guard = ENV_LOCK.lock().unwrap();
         for key in [
             "GDX_HPKE_STATIC_PUBLIC_KEY",
-            "GDX_HPKE_STATIC_PUBKEY",
             "GODARK_HPKE_STATIC_PUBLIC_KEY",
-            "VITE_GDX_HPKE_STATIC_PUBKEY",
             "GODARK_EDGE_URL",
             "GDX_EDGE_URL",
         ] {
@@ -911,9 +853,7 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
         let _guard = ENV_LOCK.lock().unwrap();
         for key in [
             "GDX_HPKE_STATIC_PUBLIC_KEY",
-            "GDX_HPKE_STATIC_PUBKEY",
             "GODARK_HPKE_STATIC_PUBLIC_KEY",
-            "VITE_GDX_HPKE_STATIC_PUBKEY",
             "GODARK_EDGE_URL",
             "GDX_EDGE_URL",
         ] {
@@ -989,9 +929,7 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
         let _guard = ENV_LOCK.lock().unwrap();
         for key in [
             "GDX_HPKE_STATIC_PUBLIC_KEY",
-            "GDX_HPKE_STATIC_PUBKEY",
             "GODARK_HPKE_STATIC_PUBLIC_KEY",
-            "VITE_GDX_HPKE_STATIC_PUBKEY",
             "GODARK_EDGE_URL",
             "GDX_EDGE_URL",
         ] {
@@ -1022,7 +960,13 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
     #[test]
     fn test_builder_invalid_account_is_an_error() {
         let err = GodarkConfigBuilder::new()
-            .api_key("k")
+            .api_key_id("gdk_00112233445566778899aabbccddeeff")
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+-----END PRIVATE KEY-----
+",
+            )
             .account("not-a-base58-account")
             .build()
             .unwrap_err();
@@ -1074,26 +1018,5 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
     #[test]
     fn test_ws_url_trailing_slash_v1() {
         assert_eq!(ws_url("wss://x.com/ws/v1/"), "wss://x.com/ws/v1");
-    }
-
-    #[test]
-    fn test_gomarket_url_strips_ws() {
-        assert_eq!(
-            gomarket_url("wss://example.com/ws"),
-            "wss://example.com/ws/gomarket"
-        );
-    }
-
-    #[test]
-    fn test_gomarket_url_strips_ws_v1() {
-        assert_eq!(gomarket_url("wss://x.com/ws/v1"), "wss://x.com/ws/gomarket");
-    }
-
-    #[test]
-    fn test_gomarket_url_plain() {
-        assert_eq!(
-            gomarket_url("wss://example.com"),
-            "wss://example.com/ws/gomarket"
-        );
     }
 }

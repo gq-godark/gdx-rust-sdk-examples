@@ -10,6 +10,7 @@
 //! 3. Private Get Order is an encrypted `get_order` on `POST /api/v1/orders`.
 //!    The reply is a decrypted `GetOrderReply` / `OrderRow`.
 
+use prost::Message;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -28,8 +29,7 @@ use crate::proto_bridge;
 use crate::rest_transport::{RestSigner, RestTransport};
 use crate::session::CryptoSession;
 use crate::types::{
-    AccountId, AccountMarginUpdate, LeverageSettings, MeProfile, OpenOrdersSnapshot, OrderAck,
-    OrderRow, PositionsSnapshot,
+    AccountId, AccountSummaryUpdate, OpenOrdersSnapshot, OrderAck, OrderRow, PositionsSnapshot,
 };
 
 const DEFAULT_SYMBOLS_JSON: &str = include_str!("../shared/symbols.json");
@@ -115,30 +115,7 @@ const REST_DEVNET_HPKE_STATIC_PUBLIC_KEY_HEX: &str =
 
 /// Infer [`Environment`] from a REST origin for HPKE pin selection.
 pub(crate) fn infer_environment_from_rest_url(rest_base: &str) -> Environment {
-    let mut host = rest_base.trim().to_ascii_lowercase();
-    for prefix in ["https://", "http://", "wss://", "ws://"] {
-        if let Some(rest) = host.strip_prefix(prefix) {
-            host = rest.to_string();
-            break;
-        }
-    }
-    let host = host
-        .split('/')
-        .next()
-        .unwrap_or(host.as_str())
-        .split(':')
-        .next()
-        .unwrap_or("");
-    if host == "127.0.0.1" || host == "localhost" || host.ends_with(".localhost") {
-        return Environment::Localnet;
-    }
-    if host.contains("devnet") {
-        return Environment::Devnet;
-    }
-    if host.contains("godark-dex.com") {
-        return Environment::Testnet;
-    }
-    Environment::Testnet
+    crate::config::infer_environment_from_edge_url(rest_base)
 }
 
 fn rest_baked_hpke_pin(env: Environment) -> Option<&'static str> {
@@ -159,9 +136,7 @@ pub(crate) fn resolve_rest_hpke_pin(explicit: Option<String>, env: Environment) 
     }
     for key in &[
         "GDX_HPKE_STATIC_PUBLIC_KEY",
-        "GDX_HPKE_STATIC_PUBKEY",
         "GODARK_HPKE_STATIC_PUBLIC_KEY",
-        "VITE_GDX_HPKE_STATIC_PUBKEY",
     ] {
         if let Ok(value) = std::env::var(key) {
             let value = value.trim();
@@ -174,12 +149,7 @@ pub(crate) fn resolve_rest_hpke_pin(explicit: Option<String>, env: Environment) 
 }
 
 fn json_u128(value: &Value, key: &str) -> Option<u128> {
-    value.get(key).and_then(|field| {
-        field
-            .as_u64()
-            .map(u128::from)
-            .or_else(|| field.as_str().and_then(|raw| raw.parse().ok()))
-    })
+    crate::wire::parse_correlation_text(value.get(key)?)
 }
 
 fn json_u64(value: &Value, key: &str) -> Option<u64> {
@@ -194,7 +164,6 @@ fn json_u64(value: &Value, key: &str) -> Option<u64> {
 /// keep the WS surface unchanged and allow REST-only consumers to compose a client
 /// without touching WS-specific knobs (TLS, heartbeat, etc.).
 pub struct GodarkRestClientBuilder {
-    api_key: Option<String>,
     api_key_id: Option<String>,
     private_key: Option<String>,
     rest_base_url: Option<String>,
@@ -204,6 +173,7 @@ pub struct GodarkRestClientBuilder {
     hpke_static_public_key_hex: Option<String>,
     symbol_map: HashMap<String, u64>,
     explicit_symbol_map: bool,
+    explicit_decimals: HashMap<u64, crate::decimals::InstrumentDecimals>,
 }
 
 impl GodarkRestClientBuilder {
@@ -211,7 +181,6 @@ impl GodarkRestClientBuilder {
         let symbol_map: HashMap<String, u64> =
             serde_json::from_str(DEFAULT_SYMBOLS_JSON).expect("default symbols.json");
         Self {
-            api_key: None,
             api_key_id: None,
             private_key: None,
             rest_base_url: None,
@@ -220,6 +189,7 @@ impl GodarkRestClientBuilder {
             hpke_static_public_key_hex: None,
             symbol_map,
             explicit_symbol_map: false,
+            explicit_decimals: HashMap::new(),
         }
     }
 
@@ -228,11 +198,6 @@ impl GodarkRestClientBuilder {
     /// Explicit `.rest_base_url(...)` / env vars still win over the URL preset.
     pub fn environment(mut self, environment: Environment) -> Self {
         self.environment = Some(environment);
-        self
-    }
-
-    pub fn api_key(mut self, key: impl Into<String>) -> Self {
-        self.api_key = Some(key.into());
         self
     }
 
@@ -263,38 +228,40 @@ impl GodarkRestClientBuilder {
         self
     }
 
-    pub fn symbol(mut self, name: impl Into<String>, id: u64) -> Self {
-        self.explicit_symbol_map = true;
+    /// Use this instrument catalog instead of fetching `GET /api/v1/instruments`
+    /// on connect. Each call adds one symbol with its id and decimal scales; a
+    /// symbol not added here is unknown.
+    pub fn instrument(
+        mut self,
+        name: impl Into<String>,
+        id: u64,
+        decimals: crate::decimals::InstrumentDecimals,
+    ) -> Self {
+        if !self.explicit_symbol_map {
+            self.explicit_symbol_map = true;
+            self.symbol_map.clear();
+        }
         self.symbol_map.insert(name.into(), id);
+        self.explicit_decimals.insert(id, decimals);
         self
     }
 
     pub fn build(self) -> Result<GodarkRestClient, GodarkError> {
-        let (api_key_id, private_key, legacy_auth_token) =
-            match (self.api_key_id, self.private_key, self.api_key) {
-                (Some(id), pem, None) => {
-                    let pem = resolve_private_key(pem.as_deref()).ok_or_else(|| {
-                        GodarkError::Config("private_key is required when using api_key_id".into())
-                    })?;
-                    (Some(id), Some(pem), None)
-                }
-                (None, None, Some(key)) => (None, None, Some(key)),
-                (_, Some(_), Some(_)) | (Some(_), _, Some(_)) => {
-                    return Err(GodarkError::Config(
-                        "use either api_key or (api_key_id, private_key), not both".into(),
-                    ));
-                }
-                (None, Some(_), _) => {
-                    return Err(GodarkError::Config(
-                        "api_key_id and private_key must be provided together".into(),
-                    ));
-                }
-                (None, None, None) => {
-                    return Err(GodarkError::Config(
-                        "provide api_key or both api_key_id and private_key".into(),
-                    ));
-                }
-            };
+        // No key pair is allowed for public reads; protected calls need both.
+        let (api_key_id, private_key) = match (self.api_key_id, self.private_key) {
+            (Some(id), pem) => {
+                let pem = resolve_private_key(pem.as_deref()).ok_or_else(|| {
+                    GodarkError::Config("private_key is required when using api_key_id".into())
+                })?;
+                (Some(id), Some(pem))
+            }
+            (None, Some(_)) => {
+                return Err(GodarkError::Config(
+                    "api_key_id and private_key must be provided together".into(),
+                ));
+            }
+            (None, None) => (None, None),
+        };
 
         let base_url = resolve_rest_base_url_with_default(
             self.rest_base_url,
@@ -333,7 +300,6 @@ impl GodarkRestClientBuilder {
             (Some(id), Some(pem)) => Some(RestSigner::from_pem(id, &pem)?),
             _ => None,
         };
-        let _ = legacy_auth_token;
 
         Ok(GodarkRestClient {
             http: RestTransport::new(base_url.clone()),
@@ -342,7 +308,11 @@ impl GodarkRestClientBuilder {
             hpke_static_public_key_hex,
             symbol_map: self.symbol_map,
             explicit_symbol_map: self.explicit_symbol_map,
-            instrument_decimals: crate::instruments::offline_instrument_decimals(),
+            instrument_decimals: if self.explicit_symbol_map {
+                self.explicit_decimals
+            } else {
+                crate::instruments::offline_instrument_decimals()
+            },
             signer,
             connected: false,
             account,
@@ -360,7 +330,6 @@ impl std::fmt::Debug for GodarkRestClientBuilder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         use crate::config::redact;
         f.debug_struct("GodarkRestClientBuilder")
-            .field("api_key", &redact(&self.api_key))
             .field("api_key_id", &self.api_key_id)
             .field("private_key", &redact(&self.private_key))
             .field("rest_base_url", &self.rest_base_url)
@@ -421,11 +390,14 @@ impl GodarkRestClient {
         })
     }
 
-    fn resolve_decimals(&self, symbol_id: u64) -> crate::decimals::InstrumentDecimals {
+    fn resolve_decimals(
+        &self,
+        symbol_id: u64,
+    ) -> Result<crate::decimals::InstrumentDecimals, GodarkError> {
         self.instrument_decimals
             .get(&symbol_id)
             .copied()
-            .unwrap_or(crate::decimals::InstrumentDecimals::FALLBACK)
+            .ok_or_else(|| GodarkError::Config(format!("no decimals for symbol id {symbol_id}")))
     }
 
     fn current_account(&self) -> Result<AccountId, GodarkError> {
@@ -454,8 +426,7 @@ impl GodarkRestClient {
     pub async fn connect(&mut self) -> Result<(), GodarkError> {
         if self.signer.is_none() {
             return Err(GodarkError::Config(
-                "REST requests are Ed25519-signed with api_key_id and private_key; legacy api_key cannot sign"
-                    .into(),
+                "REST requests are Ed25519-signed; api_key_id and private_key are required".into(),
             ));
         }
         if self.account.is_none() {
@@ -465,7 +436,7 @@ impl GodarkRestClient {
             ));
         }
         if !self.explicit_symbol_map {
-            let catalog = crate::instruments::load_catalog_from_edge(&self.rest_base_url).await;
+            let catalog = crate::instruments::load_catalog_from_edge(&self.rest_base_url).await?;
             self.symbol_map = catalog.symbol_map;
             self.instrument_decimals = catalog.decimals;
         }
@@ -554,22 +525,25 @@ impl GodarkRestClient {
             expiry_time,
             &corr_id,
             options,
-            timestamp_ns(),
-            self.resolve_decimals(symbol_id),
+            self.resolve_decimals(symbol_id)?,
         )?;
 
         match self
-            .send_encrypted_order(EncryptedCall::new("place", symbol_id, &plaintext, &corr_id))
+            .send_encrypted_order(EncryptedCall::new(
+                "place",
+                Some(symbol_id),
+                &plaintext,
+                &corr_id,
+            ))
             .await
         {
             Ok(ack) => Ok(ack),
             Err(err) => {
                 let query_id = placed_client_order_id.clone().unwrap_or_default();
-                let place_symbol = symbol.to_string();
                 order_recovery::recover_unconfirmed_place(
                     placed_client_order_id.as_deref(),
                     err,
-                    || self.get_order_by_client_id_hint(&query_id, Some(place_symbol.as_str())),
+                    || self.query_client_order_id(&query_id),
                 )
                 .await
             }
@@ -603,10 +577,12 @@ impl GodarkRestClient {
         let plaintext =
             proto_bridge::build_cancel_order_proto(oid, uuid.as_bytes(), symbol_id, &corr_id);
         let ack = self
-            .send_encrypted_order(
-                EncryptedCall::new("cancel", symbol_id, &plaintext, &corr_id)
-                    .route(EncryptedRoute::DeletePathId(order_id.to_string())),
-            )
+            .send_encrypted_order(EncryptedCall::new(
+                "cancel",
+                Some(symbol_id),
+                &plaintext,
+                &corr_id,
+            ))
             .await?;
         Ok(ack)
     }
@@ -616,7 +592,6 @@ impl GodarkRestClient {
     pub async fn cancel_order_by_client_id(
         &mut self,
         client_order_id: &str,
-        symbol: &str,
     ) -> Result<OrderAck, GodarkError> {
         let row = self.get_order_by_client_id(client_order_id).await?;
         if is_terminal_status(row.order_status) {
@@ -629,7 +604,6 @@ impl GodarkRestClient {
                 "cannot cancel an order with symbol_id 0".into(),
             ));
         }
-        let _ = symbol;
         self.cancel_order_for_symbol_id(&row.order_id, row.symbol_id)
             .await
     }
@@ -640,7 +614,6 @@ impl GodarkRestClient {
         symbol: &str,
         new_price: Option<&str>,
         new_quantity: Option<&str>,
-        new_trigger_price: Option<&str>,
     ) -> Result<OrderAck, GodarkError> {
         let symbol_id = self.resolve_symbol(symbol)?;
         let uuid = self.current_account()?;
@@ -654,14 +627,15 @@ impl GodarkRestClient {
             symbol_id,
             new_price,
             new_quantity,
-            new_trigger_price,
             &corr_id,
-            self.resolve_decimals(symbol_id),
+            self.resolve_decimals(symbol_id)?,
         )?;
-        self.send_encrypted_order(
-            EncryptedCall::new("modify", symbol_id, &plaintext, &corr_id)
-                .route(EncryptedRoute::PatchPathId(order_id.to_string())),
-        )
+        self.send_encrypted_order(EncryptedCall::new(
+            "modify",
+            Some(symbol_id),
+            &plaintext,
+            &corr_id,
+        ))
         .await
     }
 
@@ -675,29 +649,24 @@ impl GodarkRestClient {
                 "get order requires a non-zero order_id".into(),
             ));
         }
-        self.query_order(oid, None, None).await
+        self.query_order(oid, None).await
     }
 
     /// Private Get Order by bot client id (`order_id` unset).
     pub async fn get_order_by_client_id(&mut self, coid: &str) -> Result<OrderRow, GodarkError> {
-        self.get_order_by_client_id_hint(coid, None).await
+        self.query_client_order_id(coid).await
     }
 
-    async fn get_order_by_client_id_hint(
-        &mut self,
-        coid: &str,
-        symbol_hint: Option<&str>,
-    ) -> Result<OrderRow, GodarkError> {
+    async fn query_client_order_id(&mut self, coid: &str) -> Result<OrderRow, GodarkError> {
         let id = proto_bridge::normalize_client_order_id(Some(coid))?
             .ok_or_else(|| GodarkError::InvalidInput("client_order_id is empty".into()))?;
-        self.query_order(0, Some(&id), symbol_hint).await
+        self.query_order(0, Some(&id)).await
     }
 
     async fn query_order(
         &mut self,
         order_id: u64,
         client_order_id: Option<&str>,
-        symbol_hint: Option<&str>,
     ) -> Result<OrderRow, GodarkError> {
         let uuid = self.current_account()?;
         let corr_id = Uuid::new_v4().into_bytes().to_vec();
@@ -708,29 +677,10 @@ impl GodarkRestClient {
             &corr_id,
         )?;
         let (sealed, raw) = self
-            .send_encrypted(EncryptedCall::new(
-                "get_order",
-                order_recovery::query_symbol_id(
-                    &self.symbol_map,
-                    Some("BTC-USDC-PERP"),
-                    symbol_hint,
-                ),
-                &plaintext,
-                &corr_id,
-            ))
-            .await?;
+            .send_encrypted(EncryptedCall::new("get_order", None, &plaintext, &corr_id))
+            .await
+            .map_err(crate::client::order_not_found_as_absent)?;
         proto_bridge::interpret_get_order(self.decrypt_rest_node_response(&sealed, &raw)?)
-    }
-
-    fn admission_symbol_id(&self) -> u64 {
-        order_recovery::query_symbol_id(&self.symbol_map, Some("BTC-USDC-PERP"), None)
-    }
-
-    /// Fetch cached per-symbol leverage settings via `GET /api/v1/leverage`.
-    pub async fn get_leverage(&self) -> Result<LeverageSettings, GodarkError> {
-        let data = self.http.get_leverage(self.current_signer()?).await?;
-        serde_json::from_value(data)
-            .map_err(|e| GodarkError::Connection(format!("parse leverage settings: {e}")))
     }
 
     /// Update leverage for `symbol` via encrypted `POST /api/v1/leverage`.
@@ -742,13 +692,20 @@ impl GodarkRestClient {
         let symbol_id = self.resolve_symbol(symbol)?;
         let uuid = self.current_account()?;
         let corr_id = Uuid::new_v4().into_bytes().to_vec();
-        let lev = leverage.max(1);
-        let plaintext =
-            proto_bridge::build_update_leverage_proto(uuid.as_bytes(), symbol_id, lev, &corr_id);
+        if leverage < 1 {
+            return Err(GodarkError::InvalidInput(format!(
+                "leverage must be >= 1, got {leverage}"
+            )));
+        }
+        let plaintext = proto_bridge::build_update_leverage_proto(
+            uuid.as_bytes(),
+            symbol_id,
+            leverage,
+            &corr_id,
+        );
         self.send_encrypted_order(
-            EncryptedCall::new("update_leverage", symbol_id, &plaintext, &corr_id)
-                .route(EncryptedRoute::PostPath("/api/v1/leverage"))
-                .leverage(lev),
+            EncryptedCall::new("update_leverage", Some(symbol_id), &plaintext, &corr_id)
+                .route(EncryptedRoute::PostPath("/api/v1/leverage")),
         )
         .await
     }
@@ -784,7 +741,7 @@ impl GodarkRestClient {
     }
 
     /// Live account margin via encrypted `POST /api/v1/account`.
-    pub async fn get_account(&mut self) -> Result<AccountMarginUpdate, GodarkError> {
+    pub async fn get_account(&mut self) -> Result<AccountSummaryUpdate, GodarkError> {
         match self
             .snapshot_rpc(
                 "get_account",
@@ -793,8 +750,8 @@ impl GodarkRestClient {
             )
             .await?
         {
-            proto_bridge::NodeResponseKind::AccountMarginUpdate(s) => Ok(s),
-            other => Err(snapshot_rpc_error(other, "account_margin_update")),
+            proto_bridge::NodeResponseKind::AccountSummaryUpdate(s) => Ok(*s),
+            other => Err(snapshot_rpc_error(other, "account_update")),
         }
     }
 
@@ -819,11 +776,11 @@ impl GodarkRestClient {
             legs,
             &corr_id,
             post_only,
-            self.resolve_decimals(symbol_id),
+            self.resolve_decimals(symbol_id)?,
         )?;
         let (sealed, raw) = self
             .send_encrypted(
-                EncryptedCall::new("mass_quote", symbol_id, &plaintext, &corr_id)
+                EncryptedCall::new("mass_quote", Some(symbol_id), &plaintext, &corr_id)
                     .route(EncryptedRoute::PostPath("/api/v1/orders/massQuote")),
             )
             .await?;
@@ -852,7 +809,7 @@ impl GodarkRestClient {
         let (sealed, raw) = self
             .send_encrypted(EncryptedCall::new(
                 "batch_cancel",
-                symbol_id,
+                Some(symbol_id),
                 &plaintext,
                 &corr_id,
             ))
@@ -882,12 +839,12 @@ impl GodarkRestClient {
             uuid.as_bytes(),
             legs,
             &corr_id,
-            self.resolve_decimals(symbol_id),
+            self.resolve_decimals(symbol_id)?,
         )?;
         let (sealed, raw) = self
             .send_encrypted(EncryptedCall::new(
                 "batch_modify",
-                symbol_id,
+                Some(symbol_id),
                 &plaintext,
                 &corr_id,
             ))
@@ -913,6 +870,21 @@ impl GodarkRestClient {
         self.http.get_volume().await
     }
 
+    /// Sealed history page (`GET /api/v1/history/records`). Records stay sealed;
+    /// open each with [`crate::open_order_history`] and the key from
+    /// [`crate::parse_viewing_key`].
+    pub async fn get_history_records(
+        &self,
+        kind: &str,
+        limit: Option<u32>,
+        cursor: Option<&str>,
+    ) -> Result<Value, GodarkError> {
+        let signer = self.current_signer()?;
+        self.http
+            .get_history_records(signer, kind, limit, cursor)
+            .await
+    }
+
     async fn snapshot_rpc(
         &mut self,
         request_type: &str,
@@ -922,28 +894,13 @@ impl GodarkRestClient {
         let uuid = self.current_account()?;
         let corr_id = Uuid::new_v4().into_bytes().to_vec();
         let plaintext = build(uuid.as_bytes(), &corr_id);
-        // Sequencer ingress admission keys off header `symbol_id` gates. Symbol 0
-        // has no gate and is shed as SEQUENCER_BUSY. Match the web client: pin BTC.
-        let header_symbol_id = self.admission_symbol_id();
         let (sealed, raw) = self
             .send_encrypted(
-                EncryptedCall::new(request_type, header_symbol_id, &plaintext, &corr_id)
+                EncryptedCall::new(request_type, None, &plaintext, &corr_id)
                     .route(EncryptedRoute::PostPath(path)),
             )
             .await?;
         self.decrypt_rest_node_response(&sealed, &raw)
-    }
-
-    /// Browser-session profile (`GET /api/v1/auth/me`).
-    ///
-    /// That route accepts only a browser session cookie. This client signs
-    /// API-key requests and does not send cookies, so the call is not available.
-    /// Use [`Self::account()`] for the account supplied at connect.
-    pub async fn get_me(&mut self) -> Result<MeProfile, GodarkError> {
-        let _ = self;
-        Err(GodarkError::Authentication(
-            "/api/v1/auth/me requires a browser session cookie; this SDK does not send one".into(),
-        ))
     }
 
     /// Poll [`Self::get_order`] until status is filled, cancelled, rejected, or triggered.
@@ -972,12 +929,7 @@ impl GodarkRestClient {
         call: EncryptedCall<'_>,
     ) -> Result<OrderAck, GodarkError> {
         let (sealed, raw) = self.send_encrypted(call).await?;
-        if raw
-            .get("encrypted")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-            || raw.get("encrypted_body").is_some()
-        {
+        if raw.get("encrypted").and_then(|v| v.as_bool()) == Some(true) {
             return self.decrypt_rest_ack(&sealed, &raw);
         }
         parse_order_ack(&raw)
@@ -993,7 +945,6 @@ impl GodarkRestClient {
             plaintext,
             correlation_id,
             route,
-            header_leverage,
         } = call;
         let signer = self.current_signer()?.clone();
         let uuid = self.current_account()?;
@@ -1008,21 +959,21 @@ impl GodarkRestClient {
         let nonce = 0u64;
         let body_length = CryptoSession::body_length_for_plaintext(plaintext.len())?;
 
-        let aad = proto_bridge::build_order_header_aad(
+        let request_header = proto_bridge::build_request_header(
             uuid.as_bytes(),
-            symbol_id,
             request_type,
+            symbol_id,
             nonce,
             body_length,
             correlation_id,
             0,
-        );
+        )?;
+        let aad = request_header.encode_to_vec();
 
         let ciphertext = sealed
             .seal_c2s(&hpke::nonce_from_u64(nonce), &aad, plaintext)
             .map_err(|e| GodarkError::Encryption(format!("encrypt: {e}")))?;
         let mut header = json!({
-            "symbol_id": symbol_id,
             "request_type": request_type,
             "nonce": nonce,
             "body_length": body_length,
@@ -1035,8 +986,8 @@ impl GodarkRestClient {
                 header["correlation_id"] = Value::String(format!("{value:032x}"));
             }
         }
-        if let Some(lev) = header_leverage {
-            header["leverage"] = json!(lev);
+        if let Some(sym) = request_header.symbol_id {
+            header["symbol_id"] = json!(sym);
         }
         let body = json!({
             "header": header,
@@ -1045,18 +996,11 @@ impl GodarkRestClient {
             "request_id": request_id,
         });
 
-        let raw = match route {
-            EncryptedRoute::PostOrders => self.http.post_orders_encrypted(&signer, body).await?,
-            EncryptedRoute::PostPath(path) => self.http.post_encrypted(path, &signer, body).await?,
-            EncryptedRoute::DeletePathId(id) => {
-                self.http
-                    .delete_orders_encrypted(&signer, &id, body)
-                    .await?
-            }
-            EncryptedRoute::PatchPathId(id) => {
-                self.http.patch_orders_encrypted(&signer, &id, body).await?
-            }
+        let path = match route {
+            EncryptedRoute::PostOrders => "/api/v1/orders",
+            EncryptedRoute::PostPath(path) => path,
         };
+        let raw = self.http.post_encrypted(path, &signer, body).await?;
         Ok((sealed, raw))
     }
 
@@ -1103,26 +1047,36 @@ impl GodarkRestClient {
         sealed: &hpke::SealedSession,
         raw: &Value,
     ) -> Result<proto_bridge::NodeResponseKind, GodarkError> {
+        let missing = |key: &str| GodarkError::Encryption(format!("REST reply missing {key}"));
         let ct_b64 = raw
             .get("encrypted_body")
             .and_then(|v| v.as_str())
-            .unwrap_or("");
+            .ok_or_else(|| missing("encrypted_body"))?;
         let ct = BASE64
             .decode(ct_b64)
             .map_err(|e| GodarkError::Encryption(format!("invalid encrypted_body b64: {e}")))?;
-        let nonce = raw.get("nonce").and_then(|v| v.as_u64()).unwrap_or(0);
+        let nonce = raw
+            .get("nonce")
+            .and_then(|v| v.as_u64())
+            .ok_or_else(|| missing("nonce"))?;
         let message_type = raw
             .get("message_type")
             .and_then(|v| v.as_str())
-            .unwrap_or("ack");
+            .ok_or_else(|| missing("message_type"))?;
+        let message_type_id = crate::enums::response_message_type_to_proto(message_type);
+        if message_type_id == 0 {
+            return Err(GodarkError::Encryption(format!(
+                "REST reply has unknown message_type {message_type:?}"
+            )));
+        }
         let fencing_epoch = raw
             .get("fencing_epoch")
             .and_then(|v| v.as_u64())
-            .unwrap_or(0);
+            .ok_or_else(|| missing("fencing_epoch"))?;
         let uuid = self.current_account()?;
         let aad = proto_bridge::build_response_header_aad(
             uuid.as_bytes(),
-            message_type,
+            message_type_id,
             ct.len() as u32,
             nonce,
             fencing_epoch,
@@ -1140,26 +1094,25 @@ impl GodarkRestClient {
     }
 }
 
+/// Where an encrypted request is POSTed. Routing data stays in the sealed
+/// body, never the URL.
 enum EncryptedRoute {
     PostOrders,
     PostPath(&'static str),
-    DeletePathId(String),
-    PatchPathId(String),
 }
 
 struct EncryptedCall<'a> {
     request_type: &'a str,
-    symbol_id: u64,
+    symbol_id: Option<u64>,
     plaintext: &'a [u8],
     correlation_id: &'a [u8],
     route: EncryptedRoute,
-    header_leverage: Option<u32>,
 }
 
 impl<'a> EncryptedCall<'a> {
     fn new(
         request_type: &'a str,
-        symbol_id: u64,
+        symbol_id: Option<u64>,
         plaintext: &'a [u8],
         correlation_id: &'a [u8],
     ) -> Self {
@@ -1169,17 +1122,11 @@ impl<'a> EncryptedCall<'a> {
             plaintext,
             correlation_id,
             route: EncryptedRoute::PostOrders,
-            header_leverage: None,
         }
     }
 
     fn route(mut self, route: EncryptedRoute) -> Self {
         self.route = route;
-        self
-    }
-
-    fn leverage(mut self, leverage: u32) -> Self {
-        self.header_leverage = Some(leverage);
         self
     }
 }
@@ -1193,67 +1140,39 @@ fn snapshot_rpc_error(kind: proto_bridge::NodeResponseKind, expected: &str) -> G
             ..
         } => make_order_error_from_code(error_code, reject_text.as_deref()),
         other => GodarkError::Order {
-            message: format!("expected {expected}, got {other:?}"),
+            message: format!("expected {expected}, got {}", other.kind_name()),
             error_code: None,
             user_message: None,
         },
     }
 }
 
+/// A cleartext REST reply. Only a sealed ack confirms a command, so this is
+/// always an error: the edge's refusal with its code, or a refused success.
 pub(crate) fn parse_order_ack(v: &Value) -> Result<OrderAck, GodarkError> {
+    let reason = v.get("error").and_then(|x| x.as_str()).map(String::from);
     if let Some(code) = crate::order_error_code::rejecting_json_error_code(v.get("error_code")) {
-        let reason = v.get("error").and_then(|x| x.as_str()).map(String::from);
         return Err(make_order_error_from_json(reason, Some(code)));
     }
-    let success = v.get("success").and_then(|x| x.as_bool()).unwrap_or(false);
-    if !success {
-        let reason = v.get("error").and_then(|x| x.as_str()).map(String::from);
-        let code = v
-            .get("error_code")
-            .and_then(|x| x.as_str())
-            .map(String::from);
-        return Err(make_order_error_from_json(reason, code));
+    if v.get("success").and_then(|x| x.as_bool()) == Some(true) {
+        return Err(GodarkError::Order {
+            message: "cleartext success ack refused: only a sealed ack confirms a command".into(),
+            error_code: None,
+            user_message: None,
+        });
     }
-    let order_id = v
-        .get("order_id")
-        .and_then(|x| {
-            x.as_str()
-                .map(String::from)
-                .or_else(|| x.as_u64().map(|n| n.to_string()))
-        })
-        .unwrap_or_default();
-    let sequence = v
-        .get("sequence")
-        .and_then(|x| {
-            x.as_str()
-                .map(String::from)
-                .or_else(|| x.as_u64().map(|n| n.to_string()))
-        })
-        .unwrap_or_default();
-    Ok(OrderAck {
-        order_id,
-        success: true,
-        sequence,
-        error_code: None,
-        error: None,
-    })
+    let code = v
+        .get("error_code")
+        .and_then(|x| x.as_str())
+        .map(String::from);
+    Err(make_order_error_from_json(reason, code))
 }
 
 fn is_terminal_status(status: OrderStatus) -> bool {
     matches!(
         status,
-        OrderStatus::Filled
-            | OrderStatus::Cancelled
-            | OrderStatus::Rejected
-            | OrderStatus::Triggered
+        OrderStatus::Filled | OrderStatus::Cancelled | OrderStatus::Rejected
     )
-}
-
-fn timestamp_ns() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos() as u64
 }
 
 #[cfg(test)]
@@ -1304,27 +1223,9 @@ mod tests {
     }
 
     #[test]
-    fn builder_rejects_no_credentials() {
+    fn builder_without_credentials_is_public_only() {
         let res = GodarkRestClient::builder().build();
-        assert!(matches!(res, Err(GodarkError::Config(_))));
-    }
-
-    #[test]
-    fn builder_accepts_legacy_api_key() {
-        let _guard = ENV_LOCK.lock().unwrap();
-        let saved = clear_env(&[
-            "GODARK_API_KEY",
-            "GDX_API_KEY",
-            "GODARK_ACCOUNT",
-            "GDX_ACCOUNT",
-        ]);
-        let c = GodarkRestClient::builder()
-            .api_key("k")
-            .rest_base_url("http://localhost:4000")
-            .build()
-            .unwrap();
-        assert_eq!(c.account(), None);
-        restore_env(saved);
+        assert!(res.is_ok(), "public reads need no key pair");
     }
 
     #[test]
@@ -1339,7 +1240,13 @@ mod tests {
         ]);
         let c = GodarkRestClient::builder()
             .environment(Environment::Devnet)
-            .api_key("k")
+            .api_key_id("gdk_00112233445566778899aabbccddeeff")
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+-----END PRIVATE KEY-----
+",
+            )
             .build()
             .unwrap();
         assert_eq!(c.rest_base_url, "https://api.devnet.godark-dex.com");
@@ -1400,22 +1307,16 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
     }
 
     #[test]
-    fn builder_legacy_rejects_private_key() {
-        let res = GodarkRestClient::builder()
-            .api_key("k")
-            .private_key("pem")
-            .build();
-        assert!(matches!(
-            res,
-            Err(GodarkError::Config(ref msg)) if msg.contains("not both")
-        ));
-    }
-
-    #[test]
     fn builder_resolves_account_explicit() {
         let id = "11111111111111111111111111111111";
         let c = GodarkRestClient::builder()
-            .api_key("k")
+            .api_key_id("gdk_00112233445566778899aabbccddeeff")
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+-----END PRIVATE KEY-----
+",
+            )
             .account(id)
             .build()
             .unwrap();
@@ -1444,35 +1345,29 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
     }
 
     #[test]
-    fn parse_ack_success_returns_ids_as_strings() {
+    fn cleartext_success_ack_is_refused() {
         let v = json!({
             "success": true,
             "order_id": "9999",
             "sequence": "7"
         });
-        let ack = parse_order_ack(&v).unwrap();
-        assert_eq!(ack.order_id, "9999");
-        assert_eq!(ack.sequence, "7");
-    }
-
-    #[test]
-    fn get_leverage_requires_connect() {
-        let client = GodarkRestClient::builder()
-            .api_key("k")
-            .rest_base_url("http://localhost:4000")
-            .build()
-            .unwrap();
-        let err = tokio::runtime::Runtime::new()
-            .unwrap()
-            .block_on(client.get_leverage())
-            .unwrap_err();
-        assert!(matches!(err, GodarkError::Session(_)));
+        let err = parse_order_ack(&v).unwrap_err();
+        assert!(
+            err.to_string().contains("only a sealed ack confirms"),
+            "{err}"
+        );
     }
 
     #[test]
     fn update_leverage_requires_connect() {
         let mut client = GodarkRestClient::builder()
-            .api_key("k")
+            .api_key_id("gdk_00112233445566778899aabbccddeeff")
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+-----END PRIVATE KEY-----
+",
+            )
             .rest_base_url("http://localhost:4000")
             .build()
             .unwrap();
@@ -1486,7 +1381,13 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
     #[test]
     fn update_leverage_rejects_unknown_symbol() {
         let mut client = GodarkRestClient::builder()
-            .api_key("k")
+            .api_key_id("gdk_00112233445566778899aabbccddeeff")
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+-----END PRIVATE KEY-----
+",
+            )
             .account("11111111111111111111111111111111")
             .rest_base_url("http://localhost:4000")
             .build()
@@ -1531,9 +1432,7 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
         let _guard = ENV_LOCK.lock().unwrap();
         let saved = clear_env(&[
             "GDX_HPKE_STATIC_PUBLIC_KEY",
-            "GDX_HPKE_STATIC_PUBKEY",
             "GODARK_HPKE_STATIC_PUBLIC_KEY",
-            "VITE_GDX_HPKE_STATIC_PUBKEY",
         ]);
         assert_eq!(
             resolve_rest_hpke_pin(None, Environment::Testnet).as_deref(),
@@ -1552,9 +1451,7 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
         let _guard = ENV_LOCK.lock().unwrap();
         let saved = clear_env(&[
             "GDX_HPKE_STATIC_PUBLIC_KEY",
-            "GDX_HPKE_STATIC_PUBKEY",
             "GODARK_HPKE_STATIC_PUBLIC_KEY",
-            "VITE_GDX_HPKE_STATIC_PUBKEY",
         ]);
         std::env::set_var("GDX_HPKE_STATIC_PUBLIC_KEY", "aa".repeat(32));
         assert_eq!(
@@ -1578,12 +1475,16 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
             "GDX_EDGE_URL",
             "GODARK_BASE_URL",
             "GDX_HPKE_STATIC_PUBLIC_KEY",
-            "GDX_HPKE_STATIC_PUBKEY",
             "GODARK_HPKE_STATIC_PUBLIC_KEY",
-            "VITE_GDX_HPKE_STATIC_PUBKEY",
         ]);
         let c = GodarkRestClient::builder()
-            .api_key("k")
+            .api_key_id("gdk_00112233445566778899aabbccddeeff")
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+-----END PRIVATE KEY-----
+",
+            )
             .rest_base_url("https://api.devnet.godark-dex.com")
             .build()
             .unwrap();
@@ -1599,12 +1500,16 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
         let _guard = ENV_LOCK.lock().unwrap();
         let saved = clear_env(&[
             "GDX_HPKE_STATIC_PUBLIC_KEY",
-            "GDX_HPKE_STATIC_PUBKEY",
             "GODARK_HPKE_STATIC_PUBLIC_KEY",
-            "VITE_GDX_HPKE_STATIC_PUBKEY",
         ]);
         let c = GodarkRestClient::builder()
-            .api_key("k")
+            .api_key_id("gdk_00112233445566778899aabbccddeeff")
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+-----END PRIVATE KEY-----
+",
+            )
             .rest_base_url("http://127.0.0.1:4000")
             .build()
             .unwrap();
@@ -1622,13 +1527,17 @@ MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
             "GDX_EDGE_URL",
             "GODARK_BASE_URL",
             "GDX_HPKE_STATIC_PUBLIC_KEY",
-            "GDX_HPKE_STATIC_PUBKEY",
             "GODARK_HPKE_STATIC_PUBLIC_KEY",
-            "VITE_GDX_HPKE_STATIC_PUBKEY",
         ]);
         let c = GodarkRestClient::builder()
             .environment(Environment::Devnet)
-            .api_key("k")
+            .api_key_id("gdk_00112233445566778899aabbccddeeff")
+            .private_key(
+                "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+-----END PRIVATE KEY-----
+",
+            )
             .build()
             .unwrap();
         assert_eq!(c.rest_base_url, "https://api.devnet.godark-dex.com");

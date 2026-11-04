@@ -54,7 +54,7 @@ async fn main() -> Result<(), GodarkError> {
     println!("open_orders: {} rows", orders.rows.len());
     match account.summary.as_ref() {
         Some(s) => println!(
-            "account equity={} available={} withdrawable={} as_of_tx={}",
+            "account equity={} available={} withdrawable={} as_of_tx={:?}",
             s.equity, s.available, s.withdrawable, account.as_of_tx
         ),
         None => println!("account summary unknown"),

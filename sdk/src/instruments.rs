@@ -66,13 +66,8 @@ pub fn catalog_from_instruments_data(data: &Value) -> Result<InstrumentCatalog> 
     })
 }
 
-/// Bundled offline fallback (tests / edge unreachable).
-pub fn offline_symbol_map() -> HashMap<String, u64> {
-    const DEFAULT_SYMBOLS_JSON: &str = include_str!("../shared/symbols.json");
-    serde_json::from_str(DEFAULT_SYMBOLS_JSON).expect("default symbols.json must be valid")
-}
-
-/// Offline decimal scales for symbols in [`offline_symbol_map`].
+/// Decimal scales for the bundled `shared/symbols.json` map, used before
+/// `connect` loads the edge catalog.
 pub fn offline_instrument_decimals() -> HashMap<u64, InstrumentDecimals> {
     // Matches public Devnet instruments as of proto string-price rollout.
     let mut m = HashMap::new();
@@ -91,7 +86,7 @@ pub fn offline_instrument_decimals() -> HashMap<u64, InstrumentDecimals> {
         },
     );
     m.insert(
-        5,
+        3,
         InstrumentDecimals {
             price_decimals: 2,
             quantity_decimals: 2,
@@ -100,27 +95,13 @@ pub fn offline_instrument_decimals() -> HashMap<u64, InstrumentDecimals> {
     m
 }
 
-/// Offline catalog (symbol map + decimals).
-pub fn offline_catalog() -> InstrumentCatalog {
-    InstrumentCatalog {
-        symbol_map: offline_symbol_map(),
-        decimals: offline_instrument_decimals(),
-    }
-}
-
-/// Fetch instrument catalog from edge; fall back to offline on failure.
-pub async fn load_catalog_from_edge(rest_base_url: &str) -> InstrumentCatalog {
-    let http = RestTransport::new(rest_base_url);
-    match http.instruments_public().await {
-        Ok(data) => catalog_from_instruments_data(&data).unwrap_or_else(|e| {
-            tracing::warn!("edge instruments parse failed ({e}); using offline fallback");
-            offline_catalog()
-        }),
-        Err(e) => {
-            tracing::warn!("edge instruments fetch failed ({e}); using offline fallback");
-            offline_catalog()
-        }
-    }
+/// Fetch the instrument catalog from the edge. Fails closed: a wrong symbol id
+/// or decimal scale would route or price orders on the wrong book.
+pub async fn load_catalog_from_edge(rest_base_url: &str) -> Result<InstrumentCatalog> {
+    let data = RestTransport::new(rest_base_url)
+        .instruments_public()
+        .await?;
+    catalog_from_instruments_data(&data)
 }
 
 #[cfg(test)]

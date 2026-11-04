@@ -57,14 +57,6 @@ pub const ORDER_ERROR_REASONS: &[(&str, &str)] = &[
         "PEG_PRICE_MODIFY_NOT_ALLOWED",
         "pegged order price cannot be edited",
     ),
-    (
-        "ADJUST_MARGIN_INVALID_MODE",
-        "margin can only be adjusted on isolated positions",
-    ),
-    (
-        "MARGIN_MODE_SWITCH_DENIED",
-        "close the position and cancel open orders first",
-    ),
     ("INVALID_ORDER_ATTRIBUTES", "invalid order"),
     (
         "POSITION_LIMIT_EXCEEDED",
@@ -73,8 +65,32 @@ pub const ORDER_ERROR_REASONS: &[(&str, &str)] = &[
     ("ORACLE_UNAVAILABLE", "oracle price unavailable"),
     ("REVERSE_NO_POSITION", "no position to reverse"),
     (
+        "REDUCE_ONLY_MODE",
+        "only position-reducing orders are allowed",
+    ),
+    (
+        "CLIENT_ID_LIMIT_EXCEEDED",
+        "too many client order ids are still reserved",
+    ),
+    (
         "PRICE_BEYOND_BANKRUPTCY",
         "order would trade the isolated position past its bankruptcy price",
+    ),
+    (
+        "REFERRAL_INELIGIBLE",
+        "this account cannot use a referral code",
+    ),
+    (
+        "REFERRAL_ALREADY_LINKED",
+        "this account already has a referrer",
+    ),
+    (
+        "REFERRAL_AFTER_FIRST_FILL",
+        "a referral code can only be used before your first trade",
+    ),
+    (
+        "REFERRAL_INVALID_REFERRER",
+        "this referral code cannot be used",
     ),
     ("SESSION_EXPIRED", "E2E session expired or not established"),
     (
@@ -89,6 +105,10 @@ pub const ORDER_ERROR_REASONS: &[(&str, &str)] = &[
     (
         "REQUEST_TYPE_MISMATCH",
         "header request_type does not match decrypted body",
+    ),
+    (
+        "ACCOUNT_BACKLOG_FULL",
+        "account order backlog is full for this market",
     ),
     ("EPOCH_STALE", "fencing epoch is stale"),
     ("INTERNAL_ERROR", "internal processing error"),

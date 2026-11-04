@@ -6,6 +6,9 @@ use crate::error::GodarkError;
 use crate::hpke::{self, SealedSession, TAG_LEN};
 use crate::types::AccountId;
 
+/// Pushes this far below the highest nonce seen are refused as replays.
+pub const REPLAY_WINDOW: u64 = 4096;
+
 pub struct CryptoSession {
     sealed: Option<SealedSession>,
     pending_sealed: Option<SealedSession>,
@@ -13,6 +16,7 @@ pub struct CryptoSession {
     send_counter: u64,
     conn_id: u64,
     seen_recv_nonces: HashSet<u64>,
+    recv_high: u64,
 }
 
 impl CryptoSession {
@@ -24,6 +28,7 @@ impl CryptoSession {
             send_counter: 1,
             conn_id: 0,
             seen_recv_nonces: HashSet::new(),
+            recv_high: 0,
         }
     }
 
@@ -74,6 +79,7 @@ impl CryptoSession {
         self.pending_conn_id = 0;
         self.send_counter = 1;
         self.seen_recv_nonces.clear();
+        self.recv_high = 0;
         Ok(())
     }
 
@@ -121,13 +127,20 @@ impl CryptoSession {
             .sealed
             .as_ref()
             .ok_or_else(|| GodarkError::Session("HPKE session not established".into()))?;
-        if self.seen_recv_nonces.contains(&nonce) {
+        if self.seen_recv_nonces.contains(&nonce)
+            || (self.recv_high > REPLAY_WINDOW && nonce <= self.recv_high - REPLAY_WINDOW)
+        {
             return Err(GodarkError::Encryption(format!(
-                "replay detected: push nonce {nonce} already seen"
+                "replay detected: push nonce {nonce} already seen or too old"
             )));
         }
         let pt = sealed.open_s2c(&hpke::nonce_from_u64(nonce), aad, ciphertext)?;
         self.seen_recv_nonces.insert(nonce);
+        self.recv_high = self.recv_high.max(nonce);
+        if self.seen_recv_nonces.len() > 2 * REPLAY_WINDOW as usize {
+            let floor = self.recv_high.saturating_sub(REPLAY_WINDOW);
+            self.seen_recv_nonces.retain(|n| *n > floor);
+        }
         Ok(pt)
     }
 
@@ -138,6 +151,7 @@ impl CryptoSession {
         self.send_counter = 1;
         self.conn_id = 0;
         self.seen_recv_nonces.clear();
+        self.recv_high = 0;
     }
 }
 

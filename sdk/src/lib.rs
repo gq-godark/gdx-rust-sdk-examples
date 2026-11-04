@@ -11,6 +11,7 @@ mod enums;
 mod error;
 mod generated;
 mod heartbeat;
+mod history;
 mod hpke;
 mod instruments;
 mod order_error_catalog;
@@ -29,8 +30,13 @@ mod ws_admit_error_code;
 mod ws_admit_error_reasons;
 mod ws_connect;
 
-/// Raw protobuf types (`gdx.sequencer.v1`, `gdx.edge.v1`).
+/// Raw protobuf types (`gdx.common.v1`, `gdx.sequencer.v1`, `gdx.edge.v1`).
 pub mod pb {
+    pub mod common {
+        pub mod v1 {
+            pub use crate::generated::common::v1::*;
+        }
+    }
     pub mod sequencer {
         pub mod v1 {
             pub use crate::generated::sequencer::v1::*;
@@ -70,15 +76,17 @@ pub use enums::{
     CancelReason, OrderStatus, OrderType, OrderUpdateType, Side, StpMode, TimeInForce,
 };
 pub use error::GodarkError;
+pub use history::{open_order_history, open_sealed_record, parse_viewing_key, ViewingKey};
+pub use hpke::open_base;
 pub use order_error_code::{find as find_order_error, OrderErrorEntry, ORDER_ERROR_CODES};
 pub use rest_client::{GodarkRestClient, GodarkRestClientBuilder};
 pub use types::{
-    AccountId, AccountMarginSummary, AccountMarginUpdate, AccountSummary, AccountSummaryUpdate,
-    BalanceUpdate, BatchCancelAck, BatchCancelLegResult, BatchModifyAck, BatchModifyLegInput,
-    BatchModifyLegResult, Confirmation, CountAck, FundingRateUpdate, LeverageSetting,
-    LeverageSettings, MassQuoteAck, MassQuoteLegInput, MassQuoteLegResult, MeProfile, OpenOrderRow,
-    OpenOrdersSnapshot, OrderAck, OrderRow, OrderUpdate, PlaceOrderOptions, PositionRow,
-    PositionsSnapshot, PositionsSnapshotSource, ReconnectEvent, SystemHealthUpdate, TpslAck,
+    AccountId, AccountSummary, AccountSummaryUpdate, BatchCancelAck, BatchCancelLegResult,
+    BatchModifyAck, BatchModifyLegInput, BatchModifyLegResult, Confirmation, CountAck,
+    FundingRateUpdate, LeverageSetting, LeverageSettings, MassQuoteAck, MassQuoteLegInput,
+    MassQuoteLegResult, OpenOrderRow, OpenOrdersSnapshot, OrderAck, OrderRow, OrderUpdate,
+    PlaceOrderOptions, PositionRow, PositionsSnapshot, PositionsSnapshotSource, ReconnectEvent,
+    TpslAck, TpslUpdate,
 };
 pub use ws_admit_error_code::{
     find as find_ws_admit_error, WsAdmitErrorEntry, WS_ADMIT_ERROR_CODES,

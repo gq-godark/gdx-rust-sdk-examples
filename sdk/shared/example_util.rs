@@ -54,8 +54,6 @@ pub fn hpke_pin() -> Option<String> {
     env_first_many(&[
         "GDX_HPKE_STATIC_PUBLIC_KEY",
         "GODARK_HPKE_STATIC_PUBLIC_KEY",
-        "GDX_HPKE_STATIC_PUBKEY",
-        "VITE_GDX_HPKE_STATIC_PUBKEY",
     ])
 }
 
@@ -212,10 +210,6 @@ pub async fn local_trading_config(transport: TransportConfig) -> Result<GodarkCo
         // WebSocket login signs GET /ws/v1. The private key never goes on the socket.
         return builder.api_key_id(id).private_key(pem).build();
     }
-    if let Some(legacy) = env_first_many(&["GODARK_API_KEY", "GDX_API_KEY"]) {
-        return builder.api_key(legacy).build();
-    }
-
     Err(GodarkError::Config(
         "set GODARK_API_KEY_ID and GODARK_PRIVATE_KEY (PEM) or GODARK_PRIVATE_KEY_PATH".into(),
     ))

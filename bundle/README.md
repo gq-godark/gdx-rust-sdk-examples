@@ -49,8 +49,7 @@ Optional override:
 
 - `GODARK_EDGE_URL` — override the edge URL (default: public testnet `wss://api.godark-dex.com` via the SDK Testnet environment preset).
 - `GDX_HPKE_STATIC_PUBLIC_KEY` — sequencer HPKE static public key (64 hex).
-  Required for localnet/devnet. Aliases: `GDX_HPKE_STATIC_PUBKEY`,
-  `GODARK_HPKE_STATIC_PUBLIC_KEY`, `VITE_GDX_HPKE_STATIC_PUBKEY`.
+  Required for localnet. Devnet and testnet use the baked pin unless this is set. Also read: `GODARK_HPKE_STATIC_PUBLIC_KEY`.
 - `GODARK_ACCOUNT` — 32-byte account encoded as base58; only needed for local
   static-key authentication when the login response omits `account`.
 
@@ -110,7 +109,7 @@ Environment names only (values stay in `.env`): `GODARK_API_KEY_ID`,
    `open_orders_snapshot` is delivered to that caller.
 4. **Place with strings.** Prices and sizes are `&str` / `String`
    (`"0.001"`, a post-only limit at least 500 away from the live mark).
-   `slippage_bps` applies only to `MARKET` and `STOP_MARKET`. A peg
+   `slippage_bps` applies only to `MARKET`. A peg
    (`peg_offset_bps`) is not post-only unless you set `post_only: true`.
 5. **Client order id.** Set `PlaceOrderOptions.client_order_id` on the encrypted place. The sequencer owns the live mapping. There is no `_register_coid`. If the place outcome is unknown, query by that id before retrying, then cancel the venue order id.
 6. **Read a position.** `get_positions()` (REST) or the `positions` channel

@@ -58,7 +58,7 @@ Required keys:
 Optional:
 
 - `GODARK_EDGE_URL` — override the edge URL (default: public testnet `wss://api.godark-dex.com` via the SDK Testnet environment preset).
-- `GDX_HPKE_STATIC_PUBLIC_KEY` — sequencer HPKE static public key (64 hex). Required for **localnet/devnet** encrypted trading Aliases: `GDX_HPKE_STATIC_PUBKEY`, `GODARK_HPKE_STATIC_PUBLIC_KEY`, `VITE_GDX_HPKE_STATIC_PUBKEY`.
+- `GDX_HPKE_STATIC_PUBLIC_KEY` — sequencer HPKE static public key (64 hex). Required for **localnet**. Devnet and testnet use the baked pin unless this is set. Also read: `GODARK_HPKE_STATIC_PUBLIC_KEY`.
 - `GODARK_ACCOUNT` — 32-byte account encoded as base58; only needed when
   the login reply does not return `account`.
 
@@ -75,7 +75,7 @@ GDX_HPKE_STATIC_PUBLIC_KEY=1d61f116451fdfda1aa4aaf50b7200c3b362d0445bfa2d7ef1f80
 gdx fund <base58-32-byte-account>
 ```
 
-Copy `VITE_GDX_HPKE_STATIC_PUBKEY` from `gdx-web/.env.localnet` if your pin differs.
+Set `GDX_HPKE_STATIC_PUBLIC_KEY` to the localnet sequencer key if your pin differs.
 
 ## Install
 
@@ -133,13 +133,13 @@ The samples place **post-only `LIMIT`** orders only. They read a live mark
 is available. Sells rest at least 500 above that mark and buys at least 500
 below it, with quantity at most `0.001`. They do not place `MARKET`, IOC, or
 non-post-only orders. Place / modify / mass-quote / batch-modify / TP-SL /
-`quote_notional` / `min_fill_size` / trigger prices and sizes are **decimal
+`quote_notional` / `min_fill_size` prices and sizes are **decimal
 strings only** (for example `"0.001"`). There is no public `f64` / `f32` /
 integer price or size input; invalid strings are rejected.
 
 ## Current SDK flow
 
-`sdk/UPSTREAM_REF` is `83cb22d08f185f3c5d7de3979049c421b4b5e939`. Follow this
+`sdk/UPSTREAM_REF` records the vendored SDK commit. Follow this
 order. Environment **names** (values live in `.env`):
 
 - `GODARK_API_KEY_ID`, `GODARK_PRIVATE_KEY`, `GODARK_PRIVATE_KEY`
@@ -161,7 +161,7 @@ order. Environment **names** (values live in `.env`):
    and later replaces).
 5. **String place** — `quantity` and `price` are `&str` (`"0.001"`, a
    post-only limit at least 500 away from the live mark). `slippage_bps` is
-   only for `MARKET` and `STOP_MARKET`.
+   only for `MARKET`.
    `peg_offset_bps` does not imply post-only; set `post_only` yourself.
 6. **Client order id** — a bot-generated id is sealed inside the encrypted place. The sequencer owns the live mapping. There is no `_register_coid`. If the place outcome is unknown, query by that id before retrying, then cancel the venue order id. Disconnect does not cancel resting orders.
 7. **Read position** — REST `get_positions()` or the `positions` subscription

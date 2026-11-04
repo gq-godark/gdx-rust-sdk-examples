@@ -27,7 +27,8 @@ src/
   types.rs         domain types
   enums.rs         order/side/status enums
   error.rs
-  market_data.rs
+  market_data.rs   public volume / open interest / funding rate feeds
+  instruments.rs   symbol ids and decimal scales from the edge
   hpke.rs          crate-private crypto
   session.rs       crate-private WS HPKE session
   wire.rs          crate-private TradingWsBinaryFrame
@@ -40,13 +41,35 @@ examples/
 ## WebSocket
 
 JSON text frames are control only: `login`, `subscribe`/`unsubscribe`, `ping`,
-`logout`, `get_order_history`. Encrypted orders and HPKE setup are **binary**
+`logout`. Encrypted orders and HPKE setup are **binary**
 `TradingWsBinaryFrame` (`HpkeSetup` → `HpkeSetupReply` → `EncryptedOrder` /
 `EncryptedPush`).
 
 Login returns `conn_id`. HPKE info is `gdx-hpke/v1\0 ‖ account ‖ conn_id_be`.
 Send nonces start at **0** (sequencer `last_recv_nonce` is unset until the first
 request). Wire `version = 2`.
+
+Every encrypted request carries a cleartext `RequestHeader`. Its encoding is
+the AEAD associated data, so the SDK builds it once and sends those exact
+bytes. `symbol_id` is the partition key and is set only where core routes on
+it:
+
+| Request | `symbol_id` |
+|---|---|
+| place, cancel, modify, batch cancel/modify, mass quote, leverage, margin, TP/SL, reverse | the market (required) |
+| `get_order`, `get_open_orders`, `get_positions`, `get_account`, `subscribe`, `set_referrer` | none |
+| `cancel_all`, `close_all` | the market, or none for every market |
+
+A request that does not fit its row is `GodarkError::InvalidInput` before
+anything is sent. Leverage and order ids travel only inside the ciphertext.
+
+`connect` loads symbol ids and decimal scales from `GET /api/v1/instruments`
+and fails if that call fails. A wrong id or scale would put the order on the
+wrong book or at the wrong price, so there is no offline fallback. Set
+`.symbol(..)` only together with matching decimals for a custom map.
+
+After a sequencer failover the edge sends `session_invalidated`. The client
+drops the HPKE session, fails the waiting commands, and logs in again.
 
 Authenticated identity is a 32-byte [`AccountId`](src/types.rs), encoded as a
 Solana-style base58 string in JSON and as raw bytes in protobuf. WebSocket
@@ -70,8 +93,7 @@ passphrase, or access token.
 
 WebSocket login signs `{timestamp}GET/ws/v1` (empty body) and sends `api_key`,
 `timestamp` (unix milliseconds), and `signature`. The private key never goes
-on the socket. The legacy `.api_key(token)` login is kept for old edges only;
-current edges do not accept it.
+on the socket. There is no token login.
 
 Pin the sequencer static public key (64 hex):
 
@@ -95,12 +117,9 @@ let config = GodarkClient::builder()
 HPKE pins are **not** baked into the crate. Set `.hpke_static_public_key_hex(...)`
 or `GDX_HPKE_STATIC_PUBLIC_KEY`.
 
-Balances come from sequencer `BalanceUpdateMessage` / encrypted
-`balance_and_position` (trading collateral `balance_raw`).
-
 ## Account summary
 
-`take_account_margin_receiver()` and REST `get_account()` yield
+`take_account_summary_receiver()` and REST `get_account()` yield
 `AccountSummaryUpdate { account, server_timestamp, summary, as_of_tx }`.
 `summary` is an `AccountSummary` with decimal strings: `cash_balance`,
 `unrealized_pnl`, `equity`, `position_margin`, `order_margin`,
@@ -109,15 +128,14 @@ Balances come from sequencer `BalanceUpdateMessage` / encrypted
 `account_update` frame both feed it. A plaintext `"summary": null` means the
 totals are not known yet: `summary` is `None` and no balance update is sent.
 `as_of_tx` (also on `PositionsSnapshot`) is the count of L2 transactions
-applied when the values were computed. The old names `AccountMarginUpdate` and
-`AccountMarginSummary` remain as type aliases.
+applied when the values were computed.
 
 Prices and sizes on place / modify / mass-quote / batch-modify / TP-SL /
-`quote_notional` / `min_fill_size` / triggers are **decimal strings only**
+`quote_notional` / `min_fill_size` are **decimal strings only**
 (for example `"0.01"`, `Some("67500.5")`). There is no public `f64` / `f32` /
 integer price or size input; invalid strings are rejected by
 `normalize_decimal`. `place_order_with_options` also accepts
-`PlaceOrderOptions::slippage_bps` for market and stop-market orders (max walk
+`PlaceOrderOptions::slippage_bps` for market orders (max walk
 from mark in basis points; `None` → venue limit).
 
 ## REST
@@ -141,7 +159,9 @@ private key that is not valid PKCS#8 Ed25519 PEM.
 stay unsigned. `/api/v1/auth/me` is a browser-session route; this SDK does not
 call it.
 
-Encrypted orders are `POST/PATCH/DELETE /api/v1/orders` with JSON
+Every encrypted command is `POST /api/v1/orders` (cancel and modify too;
+`request_type` in the header names the command), `POST /api/v1/orders/massQuote`,
+or `POST /api/v1/leverage`, with JSON
 `{ header, encrypted_body, encapped_key, request_id }`. Each call is a fresh
 HPKE setup (`info = gdx-hpke/v1/rest\0 ‖ account ‖ request_id_be`,
 `conn_id = 0`). Set the account before `connect` (local stack:
@@ -156,9 +176,21 @@ Live snapshot reads (same envelope, `request_type` snake_case in the header):
 | `get_account()` | `POST /api/v1/account` | `get_account` | `account_update` (`AccountSummaryUpdate`) |
 | `get_order()` / `get_order_by_client_id()` | `POST /api/v1/orders` | `get_order` | `get_order` (`OrderRow`) |
 
-A whole-request reject of `mass_quote`, `batch_cancel`, or `batch_modify` is
-`GodarkError::Order` on REST and WebSocket alike (non-zero top-level
-`error_code`, a plain rejected ack, or a non-zero envelope `code`).
+A whole-request reject of `mass_quote`, `batch_cancel`, `batch_modify`,
+`cancel_all`, `close_all`, `reverse`, or a TP/SL command is `GodarkError::Order`
+on REST and WebSocket alike (non-zero top-level `error_code`, a plain rejected
+ack, or a non-zero envelope `code`). Replies are decoded by the `message_type`
+the edge reports; a plain `ack` is never read as a batch or count result.
+
+Edge error frames carry `correlation_id` and a numeric `error_code`, so an
+edge refusal fails only the command it answers.
+
+## Market data
+
+GoDark has no public order book or trade tape. `MarketDataClient` streams the
+public `/ws/v1` channels `volume`, `open_interest`, and `funding_rate`
+(`subscribe_public_channel`, `PUBLIC_CHANNELS`). It needs no credentials and
+subscribes again after a reconnect.
 
 ## Private orders
 
@@ -177,12 +209,9 @@ sealed inside `PlaceOrderInput`.
 - After an admission reject the id is free again. Until it is reused, Get
   Order by that id returns a row with order id `0`, status `REJECTED`, and
   `reject_reason_code`. Order id `0` on any other status is a malformed reply.
-- A fired stop parent is `OrderStatus::Triggered`, terminal, and counts as a
-  placed order. `triggered_order_id` is the child venue id (the child has no
-  client id). The stream for a fired stop is `NEW`, then `TRIGGERED`.
 - `cancel_order_by_client_id` loads the row with Get Order, cancels on the
-  row's symbol (the `symbol` argument is a fallback), and refuses a
-  `Filled`, `Cancelled`, `Rejected`, or `Triggered` row with
+  row's symbol, and refuses a
+  `Filled`, `Cancelled`, or `Rejected` row with
   `GodarkError::InvalidInput`.
 - `get_order` / `get_order_by_client_id` return `OrderRow`, including
   `avg_fill_price`, `trading_fee`, and `realized_pnl`. A reply with a non-zero
@@ -202,7 +231,7 @@ is unknown. It is not `GodarkError::PlaceAbsent`.
 
 | Place had a client id? | Get Order by client id | Result |
 |---|---|---|
-| yes | row found (any live or terminal status, incl. `Triggered`) | `Ok(OrderAck)` for that order |
+| yes | row found (any live or terminal status) | `Ok(OrderAck)` for that order |
 | yes | `REJECTED` row (order id `0`) | `GodarkError::Order` with the catalog name, for example `PRICE_DEVIATION_TOO_LARGE` |
 | yes | `ORDER_NOT_FOUND` | `GodarkError::PlaceAbsent` — safe to place again with the same id |
 | yes | `SYSTEM_UNAVAILABLE` on the place reply | one Get Order, then the row or `GodarkError::PlaceAbsent` |

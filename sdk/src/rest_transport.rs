@@ -171,18 +171,6 @@ impl RestTransport {
         data_clone_from_env(&v)
     }
 
-    pub async fn post_orders_encrypted(&self, signer: &RestSigner, body: Value) -> Result<Value> {
-        self.post_encrypted("/api/v1/orders", signer, body).await
-    }
-
-    /// `GET /api/v1/leverage` — returns cached per-symbol leverage settings.
-    pub async fn get_leverage(&self, signer: &RestSigner) -> Result<Value> {
-        let v = self
-            .signed_empty(reqwest::Method::GET, "/api/v1/leverage", signer)
-            .await?;
-        data_clone_from_env(&v)
-    }
-
     /// Encrypted `POST /api/v1/leverage` — update leverage setting.
     pub async fn post_leverage_encrypted(&self, signer: &RestSigner, body: Value) -> Result<Value> {
         self.post_encrypted("/api/v1/leverage", signer, body).await
@@ -198,47 +186,6 @@ impl RestTransport {
             .map_err(|e| GodarkError::Connection(format!("encode json: {e}")))?;
         self.signed_json(reqwest::Method::POST, path, signer, bytes)
             .await
-    }
-
-    pub async fn delete_orders_encrypted(
-        &self,
-        signer: &RestSigner,
-        order_id: &str,
-        body: Value,
-    ) -> Result<Value> {
-        let path = format!("/api/v1/orders/{order_id}");
-        let bytes = serde_json::to_vec(&body)
-            .map_err(|e| GodarkError::Connection(format!("encode json: {e}")))?;
-        self.signed_json(reqwest::Method::DELETE, &path, signer, bytes)
-            .await
-    }
-
-    pub async fn patch_orders_encrypted(
-        &self,
-        signer: &RestSigner,
-        order_id: &str,
-        body: Value,
-    ) -> Result<Value> {
-        let path = format!("/api/v1/orders/{order_id}");
-        let bytes = serde_json::to_vec(&body)
-            .map_err(|e| GodarkError::Connection(format!("encode json: {e}")))?;
-        self.signed_json(reqwest::Method::PATCH, &path, signer, bytes)
-            .await
-    }
-
-    /// `GET /api/v1/orders/history` — terminal rows (plaintext after edge decrypt).
-    ///
-    /// The route returns either a raw `{rows, next_cursor}` object or a docs envelope.
-    /// The signed path includes the `limit` query.
-    pub async fn get_order_history(&self, signer: &RestSigner, limit: u32) -> Result<Value> {
-        let path = format!("/api/v1/orders/history?limit={limit}");
-        let v = self
-            .signed_empty(reqwest::Method::GET, &path, signer)
-            .await?;
-        if v.get("rows").is_some() {
-            return Ok(v);
-        }
-        data_clone_from_env(&v)
     }
 
     /// Public funding rates (`GET /api/v1/market-data/funding-rates`, raw JSON array).
@@ -263,6 +210,26 @@ impl RestTransport {
         parse_ok_json(r).await
     }
 
+    /// Signed sealed-history page. The body is `{records, next_cursor}`, not an envelope.
+    pub async fn get_history_records(
+        &self,
+        signer: &RestSigner,
+        kind: &str,
+        limit: Option<u32>,
+        cursor: Option<&str>,
+    ) -> Result<Value> {
+        let mut query = format!("/api/v1/history/records?kind={kind}");
+        if let Some(limit) = limit {
+            query.push_str(&format!("&limit={limit}"));
+        }
+        if let Some(cursor) = cursor {
+            query.push_str("&cursor=");
+            query.push_str(cursor);
+        }
+        self.dispatch_signed(reqwest::Method::GET, &query, signer, None)
+            .await
+    }
+
     /// Public 24h volume (`GET /api/v1/market-data/volume`, raw JSON object).
     pub async fn get_volume(&self) -> Result<Value> {
         let r = self
@@ -272,16 +239,6 @@ impl RestTransport {
             .await
             .map_err(|e| GodarkError::Connection(format!("GET volume: {e}")))?;
         parse_ok_json(r).await
-    }
-
-    async fn signed_empty(
-        &self,
-        method: reqwest::Method,
-        path_and_query: &str,
-        signer: &RestSigner,
-    ) -> Result<Value> {
-        self.dispatch_signed(method, path_and_query, signer, None)
-            .await
     }
 
     async fn signed_json(
@@ -328,14 +285,23 @@ pub(crate) fn parse_retry_after_value(raw: &str) -> Option<u64> {
 }
 
 fn data_clone_from_env(v: &Value) -> Result<Value> {
-    let data = unwrap_envelope(v).map_err(|e| {
-        GodarkError::Authentication(format!(
-            "REST code={} {}",
-            e.code,
-            e.message.unwrap_or_default()
-        ))
-    })?;
+    let data = unwrap_envelope(v).map_err(envelope_error)?;
     Ok(data.clone())
+}
+
+/// A non-zero envelope code keeps its meaning: an order code maps through the
+/// catalog. A 2xx reply with no data object is not a definitive answer.
+fn envelope_error(e: RestEnvelopeError) -> GodarkError {
+    if e.code == 1500 {
+        return GodarkError::Connection(format!(
+            "REST reply has no data object: {}",
+            e.message.unwrap_or_default()
+        ));
+    }
+    crate::order_error_code::make_order_error_from_code(
+        Some(u32::from(e.code)),
+        e.message.as_deref(),
+    )
 }
 
 async fn parse_ok_json(r: reqwest::Response) -> Result<Value> {
@@ -391,5 +357,30 @@ mod tests {
             sign_request(&key, 1_700_000_000_000, "POST", "/api/v1/orders?x=1", b"{}"),
             sig
         );
+    }
+}
+
+#[cfg(test)]
+mod envelope_error_tests {
+    use super::*;
+
+    #[test]
+    fn an_envelope_code_keeps_its_meaning() {
+        let not_found =
+            data_clone_from_env(&serde_json::json!({"code": 2003, "message": "missing"}));
+        match not_found {
+            Err(GodarkError::Order { error_code, .. }) => {
+                assert_eq!(error_code.as_deref(), Some("ORDER_NOT_FOUND"));
+            }
+            other => panic!("2003: {other:?}"),
+        }
+        let missing = data_clone_from_env(&serde_json::json!({"code": 0}));
+        assert!(
+            matches!(missing, Err(GodarkError::Connection(_))),
+            "{missing:?}"
+        );
+        assert!(crate::order_recovery::outcome_is_unconfirmed(
+            &missing.unwrap_err()
+        ));
     }
 }
