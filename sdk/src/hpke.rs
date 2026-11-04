@@ -218,6 +218,29 @@ pub fn open_session(
     Ok(SealedSession::from_exported_keys(k_c2s, k_s2c))
 }
 
+/// Open one HPKE base ciphertext. Used for a sealed record's content key.
+pub fn open_base(
+    private_key: &[u8],
+    encapped_key: &[u8],
+    info: &[u8],
+    ciphertext: &[u8],
+    aad: &[u8],
+) -> Result<Vec<u8>, GodarkError> {
+    if private_key.len() != KEY_LEN || encapped_key.len() != ENCAPPED_KEY_LEN {
+        return Err(GodarkError::Encryption(
+            "viewing key and encapped key must be 32 bytes".into(),
+        ));
+    }
+    let sk = <Kem as KemTrait>::PrivateKey::from_bytes(private_key)
+        .map_err(|e| GodarkError::Encryption(format!("HPKE private key: {e}")))?;
+    let enc = <Kem as KemTrait>::EncappedKey::from_bytes(encapped_key)
+        .map_err(|e| GodarkError::Encryption(format!("HPKE encapped key: {e}")))?;
+    let mut ctx = setup_receiver::<AeadAlg, Kdf, Kem>(&OpModeR::Base, &sk, &enc, info)
+        .map_err(|e| GodarkError::Encryption(format!("HPKE setup_receiver: {e}")))?;
+    ctx.open(ciphertext, aad)
+        .map_err(|e| GodarkError::Encryption(format!("HPKE open: {e}")))
+}
+
 pub fn parse_pinned_static_public_key(hex_str: &str) -> Result<[u8; KEY_LEN], GodarkError> {
     let bytes = hex::decode(hex_str.trim())
         .map_err(|e| GodarkError::Config(format!("HPKE static public key must be hex: {e}")))?;
@@ -252,6 +275,20 @@ mod tests {
         let nonce2 = nonce_from_u64(2);
         let ct2 = server.seal_s2c(&nonce2, b"rh", b"ack").unwrap();
         assert_eq!(client.open_s2c(&nonce2, b"rh", &ct2).unwrap(), b"ack");
+    }
+
+    #[test]
+    fn open_base_roundtrip() {
+        let seq = StaticKeyPair::generate().unwrap();
+        let info = b"gdx-record/v1\0info";
+        let pk = <Kem as KemTrait>::PublicKey::from_bytes(seq.public_key()).unwrap();
+        let (enc, mut sender) =
+            setup_sender::<AeadAlg, Kdf, Kem>(&OpModeS::Base, &pk, info).unwrap();
+        let ct = sender
+            .seal(b"0123456789abcdef0123456789abcdef", b"aad")
+            .unwrap();
+        let pt = open_base(&seq.private, &enc.to_bytes(), info, &ct, b"aad").unwrap();
+        assert_eq!(pt, b"0123456789abcdef0123456789abcdef");
     }
     fn golden() -> serde_json::Value {
         serde_json::from_str(include_str!("../tests/golden/vectors.json")).unwrap()

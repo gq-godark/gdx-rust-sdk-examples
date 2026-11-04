@@ -210,6 +210,26 @@ impl RestTransport {
         parse_ok_json(r).await
     }
 
+    /// Signed sealed-history page. The body is `{records, next_cursor}`, not an envelope.
+    pub async fn get_history_records(
+        &self,
+        signer: &RestSigner,
+        kind: &str,
+        limit: Option<u32>,
+        cursor: Option<&str>,
+    ) -> Result<Value> {
+        let mut query = format!("/api/v1/history/records?kind={kind}");
+        if let Some(limit) = limit {
+            query.push_str(&format!("&limit={limit}"));
+        }
+        if let Some(cursor) = cursor {
+            query.push_str("&cursor=");
+            query.push_str(cursor);
+        }
+        self.dispatch_signed(reqwest::Method::GET, &query, signer, None)
+            .await
+    }
+
     /// Public 24h volume (`GET /api/v1/market-data/volume`, raw JSON object).
     pub async fn get_volume(&self) -> Result<Value> {
         let r = self

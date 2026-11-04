@@ -870,6 +870,19 @@ impl GodarkRestClient {
         self.http.get_volume().await
     }
 
+    /// Sealed history page (`GET /api/v1/history/records`). Records stay sealed.
+    pub async fn get_history_records(
+        &self,
+        kind: &str,
+        limit: Option<u32>,
+        cursor: Option<&str>,
+    ) -> Result<Value, GodarkError> {
+        let signer = self.current_signer()?;
+        self.http
+            .get_history_records(signer, kind, limit, cursor)
+            .await
+    }
+
     async fn snapshot_rpc(
         &mut self,
         request_type: &str,

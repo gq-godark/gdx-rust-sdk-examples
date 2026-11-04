@@ -1409,10 +1409,7 @@ pub struct SealedRecord {
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct SequencerToEdgeMessage {
-    #[prost(
-        oneof = "sequencer_to_edge_message::Inner",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9"
-    )]
+    #[prost(oneof = "sequencer_to_edge_message::Inner", tags = "1, 2, 3, 4, 5, 6, 7, 8")]
     pub inner: ::core::option::Option<sequencer_to_edge_message::Inner>,
 }
 /// Nested message and enum types in `SequencerToEdgeMessage`.
@@ -1439,9 +1436,6 @@ pub mod sequencer_to_edge_message {
         TpslUpdate(super::TpslUpdate),
         #[prost(message, tag = "8")]
         LeverageSettings(super::LeverageSettings),
-        /// A user-private record for Edge to store.
-        #[prost(message, tag = "9")]
-        SealedRecord(super::SealedRecord),
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
