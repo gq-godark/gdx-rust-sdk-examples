@@ -109,7 +109,7 @@ fn resolve_rest_base_url_with_default(explicit: Option<String>, default: &str) -
 /// REST-local sequencer HPKE pins (baked for testnet/devnet; localnet env-only).
 /// WS trading pins remain in [`crate::config::Environment`] for a later change.
 const REST_TESTNET_HPKE_STATIC_PUBLIC_KEY_HEX: &str =
-    "a9fdd7f26c0de36d82811e9fe1df2509960cd5b25eef037355e209b9222bea7d";
+    "ebd6646795900d8db2fe30a8f990476aef82a0967b312e556f79e955bc778f20";
 const REST_DEVNET_HPKE_STATIC_PUBLIC_KEY_HEX: &str =
     "a6807e2f6cd04b54cc19be2fd4faea2a1239f1e2896912d91222678ab54cdd45";
 

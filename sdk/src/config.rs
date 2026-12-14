@@ -22,7 +22,7 @@ const LOCALNET_EDGE_BASE_URL: &str = "ws://127.0.0.1:13300";
 
 /// Sequencer HPKE static public key for public testnet (64 hex).
 const TESTNET_HPKE_STATIC_PUBLIC_KEY_HEX: &str =
-    "a9fdd7f26c0de36d82811e9fe1df2509960cd5b25eef037355e209b9222bea7d";
+    "ebd6646795900d8db2fe30a8f990476aef82a0967b312e556f79e955bc778f20";
 
 /// Sequencer HPKE static public key for public devnet (64 hex).
 const DEVNET_HPKE_STATIC_PUBLIC_KEY_HEX: &str =
