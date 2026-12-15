@@ -32,8 +32,7 @@ settlement-specific legacy names are unchanged.
 
 ## Configuration
 
-API key-pair authentication requires `GODARK_API_KEY_ID`,
-`GODARK_PRIVATE_KEY`, and `GODARK_PRIVATE_KEY`.
+API key-pair authentication requires `GODARK_API_KEY_ID` and `GODARK_PRIVATE_KEY` (or `GODARK_PRIVATE_KEY_PATH`).
 
 Optional overrides:
 

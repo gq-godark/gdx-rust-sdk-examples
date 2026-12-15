@@ -10,7 +10,7 @@ only** (for example `"0.001"`) — not `f64` / `f32` / integers.
 
 ## Package contents
 
-- `examples/` — `quickstart.rs`, `full_trader_example.rs`, `rest_client_example.rs`, `dotenv.rs`
+- `examples/` — `quickstart.rs`, `full_trader_example.rs`, `full_trader_rest.rs`, `rest_client_example.rs`, `dotenv.rs`, `live_mark.rs`, `trade_safety.rs`
 - `sdk/` — bundled `godark` crate
 - `Cargo.toml` — workspace manifest for `cargo build --release --examples`
 - `README.md`, `SDK_REFERENCE.md` — recipient docs
@@ -37,8 +37,7 @@ only** (for example `"0.001"`) — not `f64` / `f32` / integers.
 Copy `.env.example` to `.env` and set:
 
 - `GODARK_API_KEY_ID`
-- `GODARK_PRIVATE_KEY`
-- `GODARK_PRIVATE_KEY`
+- `GODARK_PRIVATE_KEY` (or `GODARK_PRIVATE_KEY_PATH` pointing to your Ed25519 PKCS#8 PEM file)
 
 ```bash
 cp .env.example .env
@@ -93,7 +92,7 @@ dotenvy = "0.15"
 ## Participant flow
 
 Environment names only (values stay in `.env`): `GODARK_API_KEY_ID`,
-`GODARK_PRIVATE_KEY`, `GODARK_PRIVATE_KEY`. Optional: `GODARK_EDGE_URL`,
+`GODARK_PRIVATE_KEY` (or `GODARK_PRIVATE_KEY_PATH`). Optional: `GODARK_EDGE_URL`,
 `GODARK_REST_URL`, `GDX_HPKE_STATIC_PUBLIC_KEY`, `GODARK_ACCOUNT`.
 
 1. **REST auth.** Each protected request is Ed25519 signed
