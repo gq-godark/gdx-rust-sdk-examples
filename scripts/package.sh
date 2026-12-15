@@ -207,10 +207,7 @@ cp "${REPO_ROOT}/bundle/Cargo.toml"             "$DEST/Cargo.toml"
 
 # Example sources — recipients can read them and rebuild against the
 # bundled sdk/ for their own bot scaffolding.
-cp "${REPO_ROOT}/examples/quickstart.rs"           "$DEST/examples/"
-cp "${REPO_ROOT}/examples/full_trader_example.rs"  "$DEST/examples/"
-cp "${REPO_ROOT}/examples/rest_client_example.rs"  "$DEST/examples/"
-cp "${REPO_ROOT}/examples/dotenv.rs"               "$DEST/examples/"
+cp "${REPO_ROOT}"/examples/*.rs                    "$DEST/examples/"
 
 # Bundled godark crate — copied from $REPO_ROOT/sdk/ after parity check.
 cp "${REPO_ROOT}/sdk/Cargo.toml"              "$DEST/sdk/Cargo.toml"
