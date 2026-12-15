@@ -90,8 +90,58 @@ pub fn rest_from_env() -> Result<GodarkRestClient, GodarkError> {
         .build()
 }
 
+pub async fn resolve_account_if_missing(base_url: &str) -> Result<String, GodarkError> {
+    if let Some(account) = crate::dotenv::env_first(&["GODARK_ACCOUNT", "GDX_ACCOUNT"]) {
+        return Ok(account);
+    }
+    let lower = base_url.to_ascii_lowercase();
+    if lower.contains("127.0.0.1") || lower.contains("localhost") {
+        return Ok("4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM".to_string());
+    }
+    let (api_key_id, private_key) = crate::dotenv::api_key_credentials()?;
+    let mut ws_builder = godark::GodarkClient::builder()
+        .environment(godark::Environment::Testnet)
+        .base_url(crate::dotenv::edge_ws_url(base_url))
+        .api_key_id(api_key_id)
+        .private_key(private_key);
+    if let Some(pin) = crate::dotenv::env_first(&[
+        "GODARK_HPKE_STATIC_PUBLIC_KEY",
+        "GDX_HPKE_STATIC_PUBLIC_KEY",
+    ]) {
+        ws_builder = ws_builder.hpke_static_public_key_hex(pin);
+    }
+    let mut ws = godark::GodarkClient::new(ws_builder.build()?);
+    ws.connect().await?;
+    let account = ws.account().map(|a| a.to_string()).unwrap_or_default();
+    let _ = ws.disconnect().await;
+    if account.is_empty() {
+        return Err(GodarkError::Config("WebSocket login did not return an account".into()));
+    }
+    Ok(account)
+}
+
 pub async fn connect_rest() -> Result<GodarkRestClient, GodarkError> {
-    let mut client = rest_from_env()?;
+    let url = crate::dotenv::env_first(&[
+        "GODARK_REST_URL",
+        "GDX_REST_URL",
+        "GODARK_EDGE_URL",
+        "GDX_EDGE_URL",
+    ])
+    .unwrap_or_else(|| "https://api.godark-dex.com".to_string());
+    let account = resolve_account_if_missing(&url).await?;
+    let (api_key_id, private_key) = crate::dotenv::api_key_credentials()?;
+    let mut builder = GodarkRestClient::builder()
+        .rest_base_url(url)
+        .account(account)
+        .api_key_id(api_key_id)
+        .private_key(private_key);
+    if let Some(pin) = crate::dotenv::env_first(&[
+        "GODARK_HPKE_STATIC_PUBLIC_KEY",
+        "GDX_HPKE_STATIC_PUBLIC_KEY",
+    ]) {
+        builder = builder.hpke_static_public_key_hex(pin);
+    }
+    let mut client = builder.build()?;
     client.connect().await?;
     Ok(client)
 }
