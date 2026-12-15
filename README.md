@@ -7,7 +7,7 @@ Official GoDark Rust SDK (`godark`) and runnable dark-pool trading examples. The
 ## Onboarding (TestNet)
 
 1. Open the GoDark TestNet app: `https://app.godark-dex.com`
-2. Sign up, fund your wallet via `https://faucet.godark-dex.com`, and deposit USDC into your **Trading Wallet** (collateral vault).
+2. Sign up, fund your wallet via Circle's faucet at `https://faucet.circle.com` (select **Solana Devnet** for USDC, plus Solana Devnet SOL for network fees), and deposit USDC into your **Trading Balance** (collateral vault).
 3. Go to **Settings → API Key Management → Create API Key** and save:
    - **API Key ID** (`gdk_...`)
    - **Ed25519 Private Key** (`PKCS#8 PEM`, displayed once)
