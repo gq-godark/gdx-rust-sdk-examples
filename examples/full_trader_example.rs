@@ -45,7 +45,7 @@ async fn main() {
         "Endpoint: {}",
         edge_override
             .as_deref()
-            .unwrap_or(Environment::Testnet.edge_base_url())
+            .unwrap_or(Environment::Devnet.edge_base_url())
     );
 
     let mut headers = HashMap::new();
@@ -61,7 +61,7 @@ async fn main() {
     };
 
     let mut builder = GodarkClient::builder()
-        .environment(Environment::Testnet)
+        .environment(Environment::Devnet)
         .transport(transport);
     if let Some(account) = dotenv::env_first(&["GODARK_ACCOUNT", "GDX_ACCOUNT"]) {
         builder = builder.account(account);

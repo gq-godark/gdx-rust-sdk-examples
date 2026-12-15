@@ -27,7 +27,7 @@ use live_mark::{post_only, sell_limit, SYMBOL};
 async fn main() -> Result<(), GodarkError> {
     dotenv::load_dotenv();
 
-    let mut builder = GodarkClient::builder().environment(Environment::Testnet);
+    let mut builder = GodarkClient::builder().environment(Environment::Devnet);
     if let Some(base_url) = dotenv::env_first(&["GODARK_EDGE_URL", "GDX_EDGE_URL"]) {
         builder = builder.base_url(dotenv::edge_ws_url(&base_url));
     }

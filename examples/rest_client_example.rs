@@ -11,7 +11,7 @@
 //!   GODARK_REST_URL (optional; default https://api.godark-dex.com)
 //!   Local stack account: 4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM
 
-use godark::{GodarkError, GodarkRestClient};
+use godark::{Environment, GodarkClient, GodarkError, GodarkRestClient};
 
 #[path = "dotenv.rs"]
 mod dotenv;
@@ -21,24 +21,41 @@ async fn main() -> Result<(), GodarkError> {
     dotenv::load_dotenv();
 
     let (api_key_id, private_key) = dotenv::api_key_credentials()?;
-
-    let account = dotenv::env_first(&["GODARK_ACCOUNT", "GDX_ACCOUNT"]).ok_or_else(|| {
-        GodarkError::Config(
-            "Set GODARK_ACCOUNT (local stack: 4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM)".into(),
-        )
-    })?;
-    let mut builder = GodarkRestClient::builder()
-        .api_key_id(api_key_id)
-        .private_key(private_key)
-        .account(account);
-    if let Some(rest) = dotenv::env_first(&[
+    let rest_url = dotenv::env_first(&[
         "GODARK_REST_URL",
         "GDX_REST_URL",
         "GODARK_EDGE_URL",
         "GDX_EDGE_URL",
-    ]) {
-        builder = builder.rest_base_url(rest);
-    }
+    ])
+    .unwrap_or_else(|| "https://api.devnet.godark-dex.com".to_string());
+
+    let account = match dotenv::env_first(&["GODARK_ACCOUNT", "GDX_ACCOUNT"]) {
+        Some(a) => a,
+        None => {
+            let mut ws_builder = GodarkClient::builder()
+                .environment(Environment::Devnet)
+                .base_url(dotenv::edge_ws_url(&rest_url))
+                .api_key_id(&api_key_id)
+                .private_key(&private_key);
+            if let Some(pin) = dotenv::env_first(&[
+                "GODARK_HPKE_STATIC_PUBLIC_KEY",
+                "GDX_HPKE_STATIC_PUBLIC_KEY",
+                "GDX_HPKE_STATIC_PUBKEY",
+            ]) {
+                ws_builder = ws_builder.hpke_static_public_key_hex(pin);
+            }
+            let mut ws = GodarkClient::new(ws_builder.build()?);
+            ws.connect().await?;
+            let acct = ws.account().map(|id| id.to_string()).unwrap_or_default();
+            let _ = ws.disconnect().await;
+            acct
+        }
+    };
+    let builder = GodarkRestClient::builder()
+        .api_key_id(api_key_id)
+        .private_key(private_key)
+        .account(account)
+        .rest_base_url(rest_url);
     let mut client = builder.build()?;
 
     println!("connecting (Ed25519-signed REST)...");
