@@ -1,5 +1,7 @@
 # GoDark Rust Examples (Darkpool MM Distribution)
 
+> **Latest Releases (`2026-12-15` — `v0.2.0-devnet` & `v0.2.0-testnet`):** For **GoDark DevNet** (`https://app.devnet.godark-dex.com`), clone `-b v0.2.0-devnet` or download the standalone `.zip` from [`v0.2.0-devnet`](https://github.com/gq-godark/gdx-rust-sdk-examples/releases/tag/v0.2.0-devnet). For **GoDark TestNet** (`https://app.godark-dex.com`), clone `-b v0.2.0-testnet` or download from [`v0.2.0-testnet`](https://github.com/gq-godark/gdx-rust-sdk-examples/releases/tag/v0.2.0-testnet). See [`CHANGELOG.md`](./CHANGELOG.md) for release notes.
+
 This repository is a market-maker-facing distribution for GoDark's Rust SDK.
 It includes:
 
